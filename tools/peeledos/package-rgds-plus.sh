@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 5 ]]; then
-    echo "Usage: bash $0 BASE_CARD.img.gz BASE.update.tar ZRAM.update.tar MESA_DESTDIR OUTPUT_DIR" >&2
+if [[ $# != 6 ]]; then
+    echo "Usage: bash $0 BASE_CARD.img.gz BASE.update.tar ZRAM.update.tar MESA_DESTDIR PEEL_RUNTIME_DIR OUTPUT_DIR" >&2
     exit 2
 fi
 
@@ -12,8 +12,9 @@ card_archive=$(realpath -e "$1")
 base_archive=$(realpath -e "$2")
 kernel_archive=$(realpath -e "$3")
 mesa_lib=$(realpath -e "$4/usr/lib")
-mkdir -p "$5"
-output=$(realpath -e "$5")
+peel_runtime=$(realpath -e "$5")
+mkdir -p "$6"
+output=$(realpath -e "$6")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -58,7 +59,23 @@ for library in EGL GLESv2 gbm; do
 done
 cp -a "$mesa_lib/libgallium-26.3.1.so" "$root/usr/lib/"
 cp -a "$mesa_lib/gbm/dri_gbm.so" "$root/usr/lib/gbm/"
-rm "$root/usr/lib/libgallium-25.0.7.so"
+rm -f "$root/usr/lib/libgallium-25.0.7.so"
+
+test -s "$peel_runtime/peel" && test -s "$peel_runtime/azahar_libretro.so"
+install -d "$root/usr/lib/peel" "$root/usr/share/licenses/peel"
+install -m 0755 "$peel_runtime/peel" "$root/usr/lib/peel/peel"
+install -m 0644 "$peel_runtime/azahar_libretro.so" "$root/usr/lib/peel/azahar_libretro.so"
+install -m 0644 "$peel_runtime/LICENSE.txt" "$root/usr/share/licenses/peel/Azahar.txt"
+install -m 0644 "$repo/tools/peeledos/peel-core-options.cfg" "$root/usr/lib/peel/core-options.cfg"
+install -m 0755 "$repo/system/rootfs/usr/libexec/banana/run-peel" "$root/usr/libexec/banana/run-peel"
+if grep -qxF '[3ds]' "$root/etc/banana/systems.conf"; then
+    echo "Base image already defines the 3DS shelf" >&2
+    exit 1
+fi
+printf '\n' >> "$root/etc/banana/systems.conf"
+cat "$repo/tools/peeledos/peel.system" >> "$root/etc/banana/systems.conf"
+printf '\n' >> "$root/etc/banana/systems.history"
+cat "$repo/tools/peeledos/peel.history" >> "$root/etc/banana/systems.history"
 
 mkdir "$work/$package"
 slot="$work/$package"

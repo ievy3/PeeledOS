@@ -1,0 +1,2 @@
+# Development cards used this launcher before Peel was built into the image.
+3ds	run	sh /data/3ds-dev/run-3ds.sh %ROM%

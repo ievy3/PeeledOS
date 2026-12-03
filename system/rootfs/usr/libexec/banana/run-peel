@@ -1,0 +1,62 @@
+#!/bin/sh
+# Launch the installed Peel frontend with its bundled AArch64 libretro core.
+set -u
+
+if [ "$#" -ne 1 ] || [ ! -f "$1" ]; then
+    echo "Usage: run-peel <existing game file>" >&2
+    exit 2
+fi
+
+runtime=/usr/lib/peel
+frontend=$runtime/peel
+core=$runtime/azahar_libretro.so
+if [ ! -x "$frontend" ] || [ ! -r "$core" ]; then
+    echo "Peel runtime is missing" >&2
+    exit 1
+fi
+
+state=/data/peel
+legacy=/data/3ds-dev
+PEEL_SAVE=$state/save
+PEEL_SYSTEM=$state/system
+MESA_SHADER_CACHE_DIR=$state/mesa
+PEEL_OPTS=$runtime/core-options.cfg
+[ ! -d "$legacy/save" ] || PEEL_SAVE=$legacy/save
+[ ! -d "$legacy/system" ] || PEEL_SYSTEM=$legacy/system
+[ ! -d "$legacy/mesa" ] || MESA_SHADER_CACHE_DIR=$legacy/mesa
+[ ! -f "$legacy/core-options.cfg" ] || PEEL_OPTS=$legacy/core-options.cfg
+[ ! -f "$state/core-options.cfg" ] || PEEL_OPTS=$state/core-options.cfg
+
+HOME=$state
+XDG_CONFIG_HOME=$state
+GBM_BACKENDS_PATH=/usr/lib/gbm
+PEEL_LOG=$state/last.log
+export HOME XDG_CONFIG_HOME MESA_SHADER_CACHE_DIR GBM_BACKENDS_PATH
+export PEEL_SAVE PEEL_SYSTEM PEEL_OPTS PEEL_LOG
+export AZAHAR_GL_RENDER_THREAD=1 AZAHAR_VIDEO_CLOCK_GOVERNOR=1
+export AZAHAR_GL_PROGRAM_CAP=160 AZAHAR_GL_PROGRAM_MEM_MB=170 AZAHAR_GPU_FORGET_AFTER=8
+export AZAHAR_GL_RT_LATE_PRESENT=1 AZAHAR_GL_WRITE_WAIT=1 AZAHAR_VS_BOOL_SPECIALIZATION=1
+
+mkdir -p "$state" "$PEEL_SAVE" "$PEEL_SYSTEM" "$MESA_SHADER_CACHE_DIR" /data/screenshots || exit 1
+if [ -c /dev/zram0 ] || [ -b /dev/zram0 ]; then
+    echo 150 > /proc/sys/vm/watermark_scale_factor 2>/dev/null || :
+fi
+[ ! -f "$PEEL_LOG" ] || mv -f "$PEEL_LOG" "$state/last.1.log"
+
+"$frontend" "$core" "$1" </dev/null &
+game_pid=$!
+trap 'kill -TERM "$game_pid" 2>/dev/null || :' HUP INT TERM
+# Keep the guard from the tested launcher. A failed read must never kill the game.
+while kill -0 "$game_pid" 2>/dev/null; do
+    if awk '
+        /^MemAvailable:/ { available = $2 }
+        /^SwapFree:/ { swap = $2 }
+        END { exit !(available > 0 && (available < 15000 || available + swap * 0.6 < 60000)) }
+    ' /proc/meminfo 2>/dev/null; then
+        printf '%s Low memory, stopping Peel\n' "$(date)" >> "$state/guard.log"
+        kill -TERM "$game_pid" 2>/dev/null || :
+        break
+    fi
+    sleep 0.5
+done
+wait "$game_pid"
