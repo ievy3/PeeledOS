@@ -1,8 +1,18 @@
+# PeeledOS
+
+PeeledOS는 Anbernic RG DS Plus용 BananaOS 포크입니다. v7 빌드는 BananaOS 0.5.3.6을 기반으로 하며, 한국어 메뉴와 부팅·첫 실행·종료 애니메이션을 포함합니다. 게임을 실행할 때 메뉴의 이미지 캐시를 비워 메모리를 확보합니다.
+
+PeeledOS v7 is a BananaOS fork for the Anbernic RG DS Plus. Based on BananaOS 0.5.3.6, it includes Korean menus, custom boot, first-run and shutdown animations, and menu image-cache cleanup when launching games.
+
+The v7 ARM64 menu was checked in QEMU. Booting on an RG DS Plus still needs hardware verification.
+
+## BananaOS upstream
+
+The documentation below describes the original project and links to its releases. [JorreFog/BananaLinux](https://github.com/JorreFog/BananaLinux)
+
 <p align="center">
   <img src="docs/img/readme/banner.png" width="100%" alt="BananaOS on an RG DS Plus, showing play statistics above the system library">
 </p>
-
-# BananaOS
 
 Lightweight Linux for the Anbernic RG DS and RG DS Plus.
 
