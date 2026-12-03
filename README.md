@@ -1,52 +1,92 @@
 # PeeledOS
 
-PeeledOS is a custom firmware for the **Anbernic RG DS Plus**, based on BananaOS 0.5.3.6.
+Custom firmware for the **Anbernic RG DS Plus**, based on BananaOS 0.5.3.6. PeeledOS brings its own boot animations, a Korean menu option, and the dual-screen **Peel** frontend for Nintendo 3DS games.
 
-## Changes
+[What's new](#whats-new) · [Install](#install) · [In-game shortcuts](#in-game-shortcuts) · [Testing status](#testing-status) · [Build](#build)
 
-- Custom boot, first-run and shutdown animations.
-- Korean as a selectable menu language.
-- Menu image caches are released when launching a game.
-- **v7.1** adds a Linux 7.2.7 kernel with LZ4-compressed zram swap and Mesa 26.3.1 with local Panfrost shader-sharing and NIR-cache changes.
-- **v7.2** includes Peel, a standalone dual-screen Nintendo 3DS frontend, with the RG DS Plus rt9b emulator core.
+## See PeeledOS in action
+
+| Boot | First-boot welcome | Shutdown |
+| :---: | :---: | :---: |
+| <img src="docs/img/peeledos/boot.webp" width="180" alt="A banana peel drops above a cartridge and the PeeledOS logo appears"> | <img src="docs/img/peeledos/welcome.webp" width="180" alt="Banana peels fly out of the cartridge across both screens"> | <img src="docs/img/peeledos/shutdown.webp" width="180" alt="The cartridge ejects and both displays go dark"> |
+
+The previews show the three v7 animations across both screens. Press **A** or **START** to skip the first-boot welcome.
+
+## What's new
+
+| Version | Changes |
+| --- | --- |
+| **v7.2** | Built-in Peel v1 and the RG DS Plus rt9b core. Select a game from the Nintendo 3DS shelf to start Peel. Existing Peel save directories are detected automatically. |
+| **v7.1** | Linux 7.2.7 with LZ4-compressed zram swap and Mesa 26.3.1 with Panfrost shader sharing and NIR caching. |
+| **v7** | PeeledOS boot, first-boot welcome and shutdown animations, Korean menus, and menu image-cache cleanup when starting a game. |
 
 ## Install
 
-The current build version is `0.5.3.6-peeled.v7.2`. These are the names of the local build files. GitHub Releases does not host them yet.
+The current build is `0.5.3.6-peeled.v7.2` for the **RG DS Plus**. Installers are currently available as local builds. The archive names below identify the files and the accompanying `SHA256SUMS` verifies them.
 
-| Use | File | Instructions |
-| --- | --- | --- |
-| Fresh microSD card | `PeeledOS-v7.2-rgds-plus.img.gz` | Write the image to the card. This erases the target card. |
-| Existing RG DS Plus BananaOS or PeeledOS card | `banana-rgds-plus-0.5.3.6-peeled.v7.2.update.tar` | Copy the tar archive as-is to `banana/updates/`, then select it in Settings → System → Update. |
+| Starting point | File |
+| --- | --- |
+| A fresh microSD card | `PeeledOS-v7.2-rgds-plus.img.gz` |
+| An existing RG DS Plus BananaOS or PeeledOS card | `banana-rgds-plus-0.5.3.6-peeled.v7.2.update.tar` |
 
-Use the accompanying `SHA256SUMS` to verify the build files.
+### New card
 
-The packaged AArch64 core loads in QEMU, and the 3DS shelf sends the selected game path through the menu's launch flow. Testing v7.2 gameplay on a physical RG DS Plus is pending.
+1. Write the `.img.gz` image to a microSD card using a disk imager that supports compressed images. Writing it erases the selected card.
+2. Insert the card in the RG DS Plus and turn it on.
+3. Follow first-boot setup. The system creates a data partition for games, saves and settings.
+
+### Update an existing card
+
+1. Copy the `.update.tar` archive as-is to `banana/updates/` on the data partition.
+2. Open **Settings → System → Update** and select the package.
+3. Restart into the new system slot when prompted. The previous slot stays available under **Settings → System → Previous version**.
 
 ## Play 3DS games with Peel
 
-Place your own decrypted game dumps in `roms/3ds/` on the data partition and select a game from the **Nintendo 3DS** shelf. Peel starts automatically. Existing Peel saves under `/data/3ds-dev/save` remain available. Fresh cards use `/data/peel/save`.
+Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the rt9b core and displays the game across both screens.
+
+On a fresh card, Peel stores saves under `/data/peel/save`. Development cards with an existing `/data/3ds-dev/save` directory keep using it. Save from within the game before exiting.
 
 ### In-game shortcuts
 
-Use the handheld's **F** button. For a combination, hold **F** first and then press the second button.
+For a combination, hold **F** first and then press the second button.
 
 | Shortcut | Action |
 | --- | --- |
 | Tap **F**, or press **F + X** | Pause and open the Peel menu |
-| **F + START** | Exit the game and return to the PeeledOS menu |
+| **F + START** | Exit the game and return to PeeledOS |
 | **F + R2** | Toggle fast-forward |
-| **F + SELECT** | Save a PNG screenshot to `screenshots/` on the data partition |
+| **F + SELECT** | Save a PNG to `screenshots/` on the data partition |
 | **F + Y** | Toggle the FPS counter on the top screen |
 | **F + Volume +/−** | Adjust screen brightness |
 
-In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or brightness, and **A** to select. You can also tap an option on the bottom screen. Press **B**, **START**, or tap **F** to resume. Save progress from the game's own save menu before exiting.
+In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or brightness, and **A** to select. The bottom screen also accepts touch. Press **B**, **START**, or tap **F** to resume.
+
+## Testing status
+
+- **v7.2** reached the menu from the full SD image in QEMU. The ARM64 core loaded, and a test entry on the 3DS shelf reached the menu's launch flow. The SD image, update archive and source archive passed SHA-256 verification.
+- **v7.1** activated LZ4 zram in QEMU. The packaged ARM64 EGL, GLES and GBM libraries loaded against the system's libraries.
+- **Pending on the RG DS Plus** are v7.2 boot and gameplay, Mali GPU rendering, audio and the in-game controls in the finished image.
+
+When reporting an issue, include the firmware version, the steps to reproduce it and any relevant files from `banana/logs/`.
 
 ## Build
 
-On Linux, `make rgds-plus` builds the RG DS Plus image with the zram kernel configuration. For menu development, use `make ui` and `make test`. [Architecture](docs/ARCHITECTURE.md)
+Use Linux and a Buildroot-compatible toolchain. `make rgds-plus` builds the base image. The v7.2 installer adds Mesa and Peel through the [RG DS Plus packaging instructions](tools/peeledos/README.md).
 
-The v7.2 installer adds the patched Panfrost runtime and Peel to the system image. See the [Mesa build and packaging instructions](tools/peeledos/README.md).
+```sh
+make rgds-plus  # Base SD image and update archive
+make ui         # Host build of the menu
+make test       # Headless menu and system checks
+```
+
+| Path | Contents |
+| --- | --- |
+| [`buildroot/`](buildroot/) | Board configuration, kernel patches and image layout |
+| [`system/rootfs/`](system/rootfs/) | Boot scripts, zram setup, system defaults and game launchers |
+| [`ui/`](ui/) | Two-screen menu, animation assets and translations |
+| [`tools/peeledos/`](tools/peeledos/) | Patched Panfrost build, Peel integration and packaging |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Architecture inherited from BananaOS |
 
 ## Credits and licenses
 
