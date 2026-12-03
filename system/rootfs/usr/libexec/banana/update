@@ -42,14 +42,25 @@ BOARD=${BANANA_BOARD:-$(cat /etc/banana/board 2>/dev/null)}
 VERSION=${BANANA_VERSION:-$(cat /etc/banana/version 2>/dev/null)}
 STATUS=$RUN/update-status
 UPDATES=$DATA/updates
-FEED=${BANANA_UPDATE_FEED:-https://api.github.com/repos/JorreFog/BananaLinux/releases?per_page=10}
+FEED=https://api.github.com/repos/JorreFog/BananaLinux/releases?per_page=10
 CHECK=$UPDATES/.check
 BETA_FEED=${BANANA_UPDATE_BETA_FEED:-https://bananaos-cfw.dev/beta/releases.json}
 BETA_USER=beta
 BETA=$UPDATES/.beta
 CHOSEN=$UPDATES/.channel      # "github": the beta channel turned off with its password kept
 CHANNEL=github; SRC=GitHub
-[ -s "$BETA" ] && [ "$(cat $CHOSEN 2>/dev/null)" != github ] && { CHANNEL=beta; SRC="the beta server"; FEED=$BETA_FEED; }
+case "$VERSION" in
+*-peeled.v*)
+    CHANNEL=peeled; SRC="PeeledOS on GitHub"
+    FEED=https://api.github.com/repos/ievy3/PeeledOS/releases?per_page=10
+    CHECK=$UPDATES/.check-peeled
+    case "$1" in
+    beta-*) echo "PeeledOS uses its GitHub release channel." >&2; exit 2 ;;
+    esac
+    ;;
+esac
+FEED=${BANANA_UPDATE_FEED:-$FEED}
+[ "$CHANNEL" = github ] && [ -s "$BETA" ] && [ "$(cat "$CHOSEN" 2>/dev/null)" != github ] && { CHANNEL=beta; SRC="the beta server"; FEED=$BETA_FEED; }
 PARTIAL=$UPDATES/.partial
 DL=$RUN/update-download
 other() { [ "$1" = a ] && echo b || echo a; }
@@ -276,6 +287,7 @@ check)
     [ $CHANNEL = beta ] && pre=on
     feed=$UPDATES/.feed.json; etag=$UPDATES/.feed.etag; hdr=$RUN/update-feed.hdr
     [ $CHANNEL = beta ] && { feed=$UPDATES/.feed-beta.json; etag=$UPDATES/.feed-beta.etag; }
+    [ $CHANNEL = peeled ] && { feed=$UPDATES/.feed-peeled.json; etag=$UPDATES/.feed-peeled.etag; }
     now=$(date +%s); fetched=$(num "$(field fetched)"); checked=$(num "$(field checked)"); err=
     [ "$(lastchan)" = $CHANNEL ] || fetched=     # the other channel's list: asked again
     # GitHub answers 60 questions an hour from one address without an account (a whole household's, behind one
@@ -339,6 +351,7 @@ check)
         sub(/^v/, "", a); sub(/^v/, "", b)
         pa = ""; k = index(a, "-"); if (k) { pa = substr(a, k + 1); a = substr(a, 1, k - 1) }
         pb = ""; k = index(b, "-"); if (k) { pb = substr(b, k + 1); b = substr(b, 1, k - 1) }
+        sub(/^peeled[.]v/, "peeled.", pa); sub(/^peeled[.]v/, "peeled.", pb)
         n = split(a, x, "."); m = split(b, y, ".")
         for (i = 1; i <= (n > m ? n : m); i++) if (x[i] + 0 != y[i] + 0) return x[i] + 0 < y[i] + 0 ? -1 : 1
         if (pa == pb) return 0
@@ -396,7 +409,9 @@ check)
         if (n == "SHA256SUMS-" board ".txt") sums = u
         else if (index(n, "banana-" board "-") == 1 && n ~ /\.update\.tar$/ && substr(n, length(board) + 9, 1) ~ /[0-9]/) {
             # banana-<board>-<version>.update.tar: this handheld'"'"'s (banana-rgds-plus-... is not the rgds'"'"'s)
-            pkg = n; url = u; psize = size; ver = substr(n, length(board) + 9); sub(/\.update\.tar$/, "", ver)
+            candidate = substr(n, length(board) + 9); sub(/\.update\.tar$/, "", candidate)
+            if (chan == "peeled" && candidate !~ /-peeled[.]v[0-9]+([.][0-9]+)*$/) next
+            pkg = n; url = u; psize = size; ver = candidate
         } else if (n ~ /^banana-.*\.update\.tar$/) other = 1
     }
     END {
@@ -438,6 +453,13 @@ download)
     dl "downloading $have $TOTAL"
     # the release's checksum first (small): the package isn't fetched if it can't be checked
     [ "$(lastchan)" = $CHANNEL ] || dfail "the update channel changed since the check: Check for updates again"
+    if [ "$CHANNEL" = peeled ]; then
+        [ "$(field current)" = "$VERSION" ] || dfail "the running version changed: Check for updates again"
+        case "$F" in
+        banana-"$BOARD"-*-peeled.v[0-9]*.update.tar) ;;
+        *) dfail "the release's package is not a PeeledOS update" ;;
+        esac
+    fi
     sum=$(net $CURL -fL $AUTH $BANANA_UPDATE_CURL "$SUMS") || dfail "$(net_error $? "$SRC") (fetching SHA256SUMS-$BOARD.txt)"
     sum=$(printf '%s\n' "$sum" | awk -v f="$F" '$2 == f || $2 == "*" f { print $1; exit }')
     [ ${#sum} = 64 ] || dfail "the release's SHA256SUMS-$BOARD.txt doesn't list $F"

@@ -1079,7 +1079,7 @@ namespace banana
 		}
 		std::ostringstream a;
 		if (board == "rgds-plus")
-			a << peeled::release() << " (BananaOS " << (version.empty() ? "dev" : version) << ")";
+			a << peeled::release(version);
 		else
 			a << "Banana " << (version.empty() ? "dev" : version);
 		a << (slot.empty() ? "" : " (slot " + slot + ")") << " on the " << (model.empty() ? "handheld" : model) << ". ";
@@ -1090,7 +1090,7 @@ namespace banana
 		if (uname(&un) == 0) a << "Linux " << un.release << ".";
 		// RetroArch's version: it comes with BananaOS's updates (its Online Updater doesn't update RetroArch itself)
 		std::string ra = readLine("/usr/share/retroarch/version");
-		if (!ra.empty()) a << " RetroArch " << ra << ", updated with BananaOS.";
+		if (!ra.empty()) a << " RetroArch " << ra << ".";
 		about = a.str();
 	}
 
@@ -3597,7 +3597,8 @@ namespace banana
 	void Settings::readOnline()
 	{
 		Online o;
-		std::ifstream f(updatesDir + "/.check");
+		const bool peeledOS = peeled::isVersion(version);
+		std::ifstream f(updatesDir + (peeledOS ? "/.check-peeled" : "/.check"));
 		for (std::string ln; std::getline(f, ln);)
 		{
 			size_t eq = ln.find('=');
@@ -3623,7 +3624,7 @@ namespace banana
 		// (or from the other channel: GitHub's answer when the beta channel is on, or the other way)
 		std::string chan = o.channel.empty() ? "github" : o.channel;
 		if (!o.state.empty() && ((!version.empty() && o.current != version) || (!board.empty() && o.board != board) || o.preSetting != pre ||
-			chan != (betaOn() ? "beta" : "github")))
+			chan != (peeledOS ? "peeled" : betaOn() ? "beta" : "github")))
 			o = Online();
 		online = o;
 	}
@@ -3661,7 +3662,7 @@ namespace banana
 	bool Settings::betaKept() const
 	{
 		struct stat st;
-		return stat((updatesDir + "/.beta").c_str(), &st) == 0 && st.st_size > 0;
+		return !peeled::isVersion(version) && stat((updatesDir + "/.beta").c_str(), &st) == 0 && st.st_size > 0;
 	}
 	// update beta-on / beta-off / beta-forget, its one line of answer
 	std::string Settings::betaRun(const char* what)
@@ -3785,7 +3786,7 @@ namespace banana
 			int pc = t > 0 ? (int)std::min<long long>(100, a * 100 / t) : 0;
 			tag = std::to_string(pc) + "% · " + mb(a) + " of " + mb(t) + " MB";
 			act = "Cancel";
-			return "Downloading Banana " + online.latest;
+			return "Downloading " + (peeled::isVersion(online.latest) ? peeled::release(online.latest) : "Banana " + online.latest);
 		}
 		if (onlineNewer())
 		{
@@ -3793,12 +3794,12 @@ namespace banana
 			{
 				tag = armed == 2000 ? "Press A again" : "Downloaded";
 				act = armed == 2000 ? "Confirm" : "Install";
-				return "Install Banana " + online.latest;
+				return "Install " + (peeled::isVersion(online.latest) ? peeled::release(online.latest) : "Banana " + online.latest);
 			}
 			long long have = partialBytes();
 			tag = have > 0 && online.size > 0 ? "Resume: " + mb(have) + " of " + mb(online.size) + " MB" : mb(online.size) + " MB";
 			act = "Download";
-			return "Download Banana " + online.latest;
+			return "Download " + (peeled::isVersion(online.latest) ? peeled::release(online.latest) : "Banana " + online.latest);
 		}
 		act = "Check";
 		if (online.state == "current") tag = "Up to date";
@@ -4345,7 +4346,9 @@ namespace banana
 
 	Settings::Result Settings::pressUpdates(Key k)
 	{
-		int n = 2 + (int)pkgs.size();	// the online row, the beta channel, then the packages on the card
+		const bool peeledOS = peeled::isVersion(version);
+		const int firstPackage = peeledOS ? 1 : 2;
+		int n = firstPackage + (int)pkgs.size();	// the online row, the beta channel, then the packages on the card
 		if (installView)
 		{
 			// the install's screen: nothing to do while it writes; then A restarts (written) and B goes back to the list
@@ -4370,15 +4373,15 @@ namespace banana
 			if (updated) return REBOOT;			// "Restart": the new version runs from the next boot
 			if (applying) return NONE;
 			if (usel == 0) return pressOnline();
-			if (usel == 1) return pressBeta();
-			int i = usel - 2;
+			if (!peeledOS && usel == 1) return pressBeta();
+			int i = usel - firstPackage;
 			if (armed != 1000 + i) { armed = 1000 + i; return MOVED; }	// A again to go ahead
 			armed = -1;
 			startApply(i);
 			return MOVED;
 		}
 		case Key::X:
-			if (usel == 1 && betaKept() && !betaJob.running() && !downloading && !checkJob.running())
+			if (!peeledOS && usel == 1 && betaKept() && !betaJob.running() && !downloading && !checkJob.running())
 			{
 				// X, X: the kept beta password forgotten (the channel off; A asks for it again)
 				if (armed != 3001) { armed = 3001; return MOVED; }
@@ -4388,7 +4391,7 @@ namespace banana
 				message = "Beta password forgotten: A asks for it again.";
 				return MOVED;
 			}
-			if (usel >= 2)
+			if (usel >= firstPackage)
 			{
 				// on a package: every package not newer than this version removed from the card, after X again
 				if (applying || downloading || oldPkgs(nullptr) == 0) return NONE;
@@ -4397,7 +4400,7 @@ namespace banana
 				int n = deleteOldPkgs();
 				listPkgs();
 				message = n == 1 ? "1 old package removed from banana/updates." : std::to_string(n) + " old packages removed from banana/updates.";
-				usel = std::min(usel, 1 + (int)pkgs.size()); utop = std::min(utop, std::max(0, usel - ROWS + 1));
+				usel = std::min(usel, firstPackage - 1 + (int)pkgs.size()); utop = std::min(utop, std::max(0, usel - ROWS + 1));
 				return MOVED;
 			}
 			// asks GitHub again (a version found, or a download that failed: is there a newer one?)
@@ -4407,14 +4410,14 @@ namespace banana
 		case Key::Y:
 		{
 			// on a package: that package deleted from the card, after Y again
-			if (usel < 2 || applying || downloading) return NONE;
-			int i = usel - 2;
+			if (usel < firstPackage || applying || downloading) return NONE;
+			int i = usel - firstPackage;
 			if (armed != 4000 + i) { armed = 4000 + i; return MOVED; }
 			armed = -1;
 			std::string v = pkgs[i].version;
 			message = deletePkg(i) ? "Banana " + v + "'s package deleted from banana/updates." : "Banana " + v + "'s package couldn't be deleted.";
 			listPkgs();
-			usel = std::min(usel, 1 + (int)pkgs.size()); utop = std::min(utop, std::max(0, usel - ROWS + 1));
+			usel = std::min(usel, firstPackage - 1 + (int)pkgs.size()); utop = std::min(utop, std::max(0, usel - ROWS + 1));
 			return MOVED;
 		}
 		case Key::B: case Key::LEFT:
@@ -4430,6 +4433,8 @@ namespace banana
 
 	void Settings::renderUpdates()
 	{
+		const bool peeledOS = peeled::isVersion(version);
+		const int firstPackage = peeledOS ? 1 : 2;
 		if (installView) { renderInstall(); return; }
 		SPal p = pal(light);
 		const std::string& bd = board.empty() ? online.board : board;	// (/etc/banana/board, or the check's)
@@ -4474,11 +4479,12 @@ namespace banana
 			}
 			else if (online.state == "current") help = "This handheld has the newest version. A checks again.";
 			else if (online.state == "none" && betaOn()) help = "The beta server has no test build for this handheld.";
+			else if (online.state == "none" && peeledOS) help = "No PeeledOS release is available for this handheld yet. You can install a package from banana/updates.";
 			else if (online.state == "none") help = "GitHub has no release for this handheld. With Settings > System > Updates > Test versions left out, only stable versions count, and there are none yet.";
 			else if (betaOn()) help = "A asks the beta server (bananaos-cfw.dev, Wi-Fi needed) whether a newer test build is out for this handheld. Nothing is downloaded until you choose Download.";
 			else help = "A asks GitHub (Wi-Fi needed) whether a newer version is out for this handheld. Nothing is downloaded until you choose Download.";
 		}
-		else if (usel == 1)
+		else if (!peeledOS && usel == 1)
 		{
 			if (betaJob.running()) help = "Checking the password with bananaos-cfw.dev...";
 			else if (!message.empty()) help = message;
@@ -4511,7 +4517,7 @@ namespace banana
 		text(count, true, 17, 602 - cw, 31, p.muted);
 		std::string otag, oact;
 		std::string orow = onlineRow(otag, oact);
-		for (int r = 0; r < ROWS && utop + r < 2 + (int)pkgs.size(); r++)
+		for (int r = 0; r < ROWS && utop + r < firstPackage + (int)pkgs.size(); r++)
 		{
 			int i = utop + r;
 			bool on = i == usel;
@@ -4521,7 +4527,7 @@ namespace banana
 			std::string name, tag;
 			bool hot;
 			if (i == 0) { name = orow; tag = otag; hot = armed == 2000 || downloading; }
-			else if (i == 1)
+			else if (!peeledOS && i == 1)
 			{
 				name = "Beta channel";
 				hot = armed == 3000 || betaJob.running();
@@ -4529,10 +4535,10 @@ namespace banana
 			}
 			else
 			{
-				const Pkg& k = pkgs[i - 2];
-				name = "Banana " + k.version;
-				hot = armed == 1000 + i - 2 || armed == 4000 + i - 2 || (armed == 5000 && pkgOld(k));
-				tag = armed == 1000 + i - 2 ? "Press A again" : armed == 4000 + i - 2 ? "Press Y again: delete" : armed == 5000 && pkgOld(k) ? "Press X again: remove" : (k.board == board || board.empty() || k.board == "universal" ? (k.board == "universal" ? std::string("for both handhelds") : "for the " + k.board) : "not for this handheld");
+				const Pkg& k = pkgs[i - firstPackage];
+				name = peeled::isVersion(k.version) ? peeled::release(k.version) : "Banana " + k.version;
+				hot = armed == 1000 + i - firstPackage || armed == 4000 + i - firstPackage || (armed == 5000 && pkgOld(k));
+				tag = armed == 1000 + i - firstPackage ? "Press A again" : armed == 4000 + i - firstPackage ? "Press Y again: delete" : armed == 5000 && pkgOld(k) ? "Press X again: remove" : (k.board == board || board.empty() || k.board == "universal" ? (k.board == "universal" ? std::string("for both handhelds") : "for the " + k.board) : "not for this handheld");
 			}
 			float tw = tag.empty() ? 0 : text(tag, true, 17, 0, 0, c, false, 0, true);
 			text(fit(name, true, 20, 560 - tw - 24), true, 20, 38, y + 16, c);
@@ -4542,17 +4548,17 @@ namespace banana
 		float bw = faceWidth("B", "Back");
 		if (!applying) face("B", "Back", 18, bw);
 		std::string act = updated ? "Restart" : applying ? "" : usel == 0 ? oact
-			: usel == 1 ? (betaJob.running() ? "" : !betaOn() ? "Turn on" : armed == 3000 ? "Confirm" : "Turn off")
-			: armed == 1000 + usel - 2 ? "Confirm" : "Update";
+			: !peeledOS && usel == 1 ? (betaJob.running() ? "" : !betaOn() ? "Turn on" : armed == 3000 ? "Confirm" : "Turn off")
+			: armed == 1000 + usel - firstPackage ? "Confirm" : "Update";
 		if (!act.empty())
 		{
 			float aw = faceWidth("A", act);
 			face("A", act, 622 - aw, aw);
 		}
-		if (!applying && !updated && !downloading && usel >= 2 && usel - 2 < (int)pkgs.size())
+		if (!applying && !updated && !downloading && usel >= firstPackage && usel - firstPackage < (int)pkgs.size())
 		{
 			// Y: delete this package (X, removing every old one, is in the help on the top panel)
-			const std::string ya = armed == 4000 + usel - 2 ? "Delete!" : "Delete";
+			const std::string ya = armed == 4000 + usel - firstPackage ? "Delete!" : "Delete";
 			float yw = faceWidth("Y", ya);
 			face("Y", ya, 320 - yw / 2, yw);
 		}
@@ -4630,7 +4636,7 @@ namespace banana
 	{
 		SPal p = pal(light);
 		const int VIS = 8;
-		const std::string release = board == "rgds-plus" ? peeled::release() : "BananaOS " + (version.empty() ? std::string("dev") : version);
+		const std::string release = board == "rgds-plus" ? peeled::release(version) : "BananaOS " + (version.empty() ? std::string("dev") : version);
 		be->beginScreen(0);
 		box("screen", false, 0, 0, 640, 480);
 		box("hero", false, 18, 20, 604, 436);
@@ -5334,7 +5340,7 @@ namespace banana
 		else if (ustatus == "verifying") { pct = 94; step = "Checking what was written"; }
 		else { pct = 3; step = "Unpacking and checking the package"; }
 		const std::string title = updated ? "Update ready" : failed ? "Update failed" : "Installing update";
-		const std::string ver = "Banana " + (installVersion.empty() ? std::string("update") : installVersion);
+		const std::string ver = peeled::isVersion(installVersion) ? peeled::release(installVersion) : "Banana " + (installVersion.empty() ? std::string("update") : installVersion);
 		auto centred = [&](const std::string& t, bool medium, float size, float top, const Color& c)
 		{
 			float w = text(t, medium, size, 0, 0, c, false, 0, true);

@@ -21,7 +21,7 @@ Use an AArch64 Meson cross file that points to a compiler and target libdrm and 
 bash tools/peeledos/build-mesa.sh /path/to/mesa /path/to/aarch64.ini mesa-output
 ```
 
-## v7.2 image and update archive
+## RG DS Plus image and update archive
 
 The packager takes an RG DS Plus card image and update package as the base, a zram-enabled RG DS Plus update package as the source of the kernel and its matching modules, and the Mesa staging directory. Alternatively, run `make rgds-plus` to build a base card and update archive from this checkout. In that case pass the generated update archive for both the base and the kernel inputs. Run the packager as root to preserve SquashFS owners and permissions.
 
@@ -32,7 +32,7 @@ sudo bash tools/peeledos/package-rgds-plus.sh \
   PeeledOS-v7.1-rgds-plus.img.gz \
   banana-rgds-plus-0.5.3.6-peeled.v7.1.update.tar \
   /path/to/zram-enabled.update.tar mesa-output/stage /path/to/peel-runtime \
-  output/rgds-plus/peeledos-v7.2
+  /path/to/arm64/banana-ui output/rgds-plus/peeledos-v7.3
 ```
 
-The packager modifies a temporary copy of the card image and writes the new image, update archive and SHA-256 manifest to the specified output directory.
+Use the AArch64 `banana-ui` built from this checkout. The packager modifies a temporary copy of the card image. It writes the new image, update archive, SHA-256 manifest and the board-specific `SHA256SUMS-rgds-plus.txt` required for GitHub updates.

@@ -16,18 +16,19 @@ The previews show the three v7 animations across both screens. Press **A** or **
 
 | Version | Changes |
 | --- | --- |
+| **v7.3** | Online updates use the PeeledOS GitHub release feed. The system shows the installed PeeledOS version, and the RG DS Plus boot art covers both supported menu resolutions. |
 | **v7.2** | Built-in Peel v1 and the RG DS Plus rt9b core. Select a game from the Nintendo 3DS shelf to start Peel. Existing Peel save directories are detected automatically. |
 | **v7.1** | Linux 7.2.7 with LZ4-compressed zram swap and Mesa 26.3.1 with Panfrost shader sharing and NIR caching. |
 | **v7** | PeeledOS boot, first-boot welcome and shutdown animations, Korean menus, and menu image-cache cleanup when starting a game. |
 
 ## Install
 
-The current build is `0.5.3.6-peeled.v7.2` for the **RG DS Plus**. Installers are currently available as local builds. The archive names below identify the files and the accompanying `SHA256SUMS` verifies them.
+The current build is `0.5.3.6-peeled.v7.3` for the **RG DS Plus**. Installers are currently available as local builds. Verify them with the accompanying `SHA256SUMS`.
 
 | Starting point | File |
 | --- | --- |
-| A fresh microSD card | `PeeledOS-v7.2-rgds-plus.img.gz` |
-| An existing RG DS Plus BananaOS or PeeledOS card | `banana-rgds-plus-0.5.3.6-peeled.v7.2.update.tar` |
+| A fresh microSD card | `PeeledOS-v7.3-rgds-plus.img.gz` |
+| An existing RG DS Plus BananaOS or PeeledOS card | `banana-rgds-plus-0.5.3.6-peeled.v7.3.update.tar` |
 
 ### New card
 
@@ -40,6 +41,8 @@ The current build is `0.5.3.6-peeled.v7.2` for the **RG DS Plus**. Installers ar
 1. Copy the `.update.tar` archive as-is to `banana/updates/` on the data partition.
 2. Open **Settings → System → Update** and select the package.
 3. Restart into the new system slot when prompted. The previous slot stays available under **Settings → System → Previous version**.
+
+On v7.3, **Check for updates** looks for a compatible package in [PeeledOS GitHub Releases](https://github.com/ievy3/PeeledOS/releases). Use the local install steps above while the release feed is empty.
 
 ## Play 3DS games with Peel
 
@@ -64,15 +67,16 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
+- **v7.3** reached the menu from a fresh SD image in QEMU. The full archive installed to the inactive slot in the updater test harness. A separate QEMU run booted v7.3 from slot B and switched back to v7.2 in slot A with the data file intact. The PeeledOS release feed returned an empty list.
 - **v7.2** reached the menu from the full SD image in QEMU. The ARM64 core loaded, and a test entry on the 3DS shelf reached the menu's launch flow. The SD image, update archive and source archive passed SHA-256 verification.
 - **v7.1** activated LZ4 zram in QEMU. The packaged ARM64 EGL, GLES and GBM libraries loaded against the system's libraries.
-- **Pending on the RG DS Plus** are v7.2 boot and gameplay, Mali GPU rendering, audio and the in-game controls in the finished image.
+- **Pending on the RG DS Plus** are v7.3 boot and rollback, gameplay, Mali GPU rendering, audio and the in-game controls in the finished image.
 
 When reporting an issue, include the firmware version, the steps to reproduce it and any relevant files from `banana/logs/`.
 
 ## Build
 
-Use Linux and a Buildroot-compatible toolchain. `make rgds-plus` builds the base image. The v7.2 installer adds Mesa and Peel through the [RG DS Plus packaging instructions](tools/peeledos/README.md).
+Use Linux and a Buildroot-compatible toolchain. `make rgds-plus` builds the base image. The installer adds Mesa and Peel through the [RG DS Plus packaging instructions](tools/peeledos/README.md).
 
 ```sh
 make rgds-plus  # Base SD image and update archive

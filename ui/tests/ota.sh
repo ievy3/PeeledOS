@@ -43,6 +43,29 @@ u() {
 has() { grep -qxF -- "$2" "$OUT/$1.out" || bad "$1: no '$2' in: $(tr '\n' ' ' < "$OUT/$1.out") $(cat "$OUT/$1.err")"; }
 st() { cat "$OUT/$1/run/update-download" 2>/dev/null; }
 
+# PeeledOS cards can still carry an upstream beta password and a cached upstream release.
+# A PeeledOS check must ignore both, skip unbranded packages, and compare major versions numerically.
+mkdir -p "$OUT/peeled/data/updates"
+printf 'user = "beta:fixture"\n' > "$OUT/peeled/data/updates/.beta"
+printf 'channel=github\nstate=newer\nlatest=99.0\n' > "$OUT/peeled/data/updates/.check"
+python3 - "$OUT/web/peeled.json" <<'PY'
+import json
+import sys
+
+def release(version):
+    prefix = "https://example.invalid/releases/" + version + "/"
+    names = ("banana-rgds-plus-" + version + ".update.tar", "SHA256SUMS-rgds-plus.txt")
+    return {"tag_name": "v" + version, "draft": False, "prerelease": False,
+            "assets": [{"size": 1, "browser_download_url": prefix + name} for name in names]}
+
+with open(sys.argv[1], "w") as feed:
+    json.dump([release(v) for v in ("99.0", "0.5.3.6-peeled.v9.9", "0.5.3.6-peeled.v10.2")], feed)
+PY
+B=rgds-plus V=0.5.3.6-peeled.v7.3 FEED="$WEB/peeled.json" u peeled check || bad "PeeledOS: check failed"
+has peeled channel=peeled; has peeled state=newer; has peeled latest=0.5.3.6-peeled.v10.2
+grep -qxF latest=99.0 "$OUT/peeled/data/updates/.check" || bad "PeeledOS: upstream check was overwritten"
+B=rgds-plus V=0.5.3.6-peeled.v7.3 u peeled beta-on && bad "PeeledOS: upstream beta channel was enabled"
+
 # up to date: the RG DS on 0.4.3 (0.5.0 is the Plus's only, the draft 9.9.9 never counts)
 B=rgds V=0.4.3 u current check || bad "current: exit $?"
 has current state=current; has current latest=0.4.3; has current skipped_other_board=1

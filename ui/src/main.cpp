@@ -2190,7 +2190,12 @@ int main(int argc, char** argv)
 	// beside the logo: the release stage and the version ("0.3.0-dev" -> "Alpha 0.3.0"; /etc/banana/stage names
 	// another stage)
 	if (o.headless.empty() ? peeled::boardId() == "rgds-plus" : peeled::plusPanels(o.w, o.h))
-		rnds::brandNote = peeled::version;
+	{
+		std::string version;
+		if (const char* value = getenv("BANANA_VERSION")) version = value;
+		else std::ifstream("/etc/banana/version") >> version;
+		rnds::brandNote = peeled::versionTag(version);
+	}
 	else
 	{
 		std::string v, stage = "Alpha";

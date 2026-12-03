@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# != 6 ]]; then
-    echo "Usage: bash $0 BASE_CARD.img.gz BASE.update.tar ZRAM.update.tar MESA_DESTDIR PEEL_RUNTIME_DIR OUTPUT_DIR" >&2
+if [[ $# != 7 ]]; then
+    echo "Usage: bash $0 BASE_CARD.img.gz BASE.update.tar ZRAM.update.tar MESA_DESTDIR PEEL_RUNTIME_DIR ARM64_BANANA_UI OUTPUT_DIR" >&2
     exit 2
 fi
 
@@ -13,14 +13,15 @@ base_archive=$(realpath -e "$2")
 kernel_archive=$(realpath -e "$3")
 mesa_lib=$(realpath -e "$4/usr/lib")
 peel_runtime=$(realpath -e "$5")
-mkdir -p "$6"
-output=$(realpath -e "$6")
+menu_binary=$(realpath -e "$6")
+mkdir -p "$7"
+output=$(realpath -e "$7")
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 image="PeeledOS-${version##*-peeled.}-rgds-plus.img.gz"
 package="banana-rgds-plus-$version.update"
-for name in "$image" "$package.tar" SHA256SUMS; do
+for name in "$image" "$package.tar" SHA256SUMS SHA256SUMS-rgds-plus.txt; do
     if [[ -e "$output/$name" ]]; then
         echo "Output already exists: $output/$name" >&2
         exit 1
@@ -48,6 +49,13 @@ mv "$root/lib/modules" "$work/base-modules"
 cp -a "$work/kernel-root/lib/modules" "$root/lib/"
 install -m 0755 "$repo/system/rootfs/etc/init.d/rcS" "$root/etc/init.d/rcS"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/zram" "$root/usr/libexec/banana/zram"
+install -m 0755 "$repo/system/rootfs/usr/libexec/banana/update" "$root/usr/libexec/banana/update"
+install -m 0755 "$menu_binary" "$root/usr/bin/banana-ui"
+install -d "$root/usr/share/banana/splash/peeled"
+for asset in logo console-dark console-light; do
+    install -m 0644 "$repo/ui/assets/rnds/$asset@"{1x,1.6x}.png "$root/usr/share/banana/rnds/"
+done
+install -m 0644 "$repo/ui/assets/splash/peeled/"*.png "$root/usr/share/banana/splash/peeled/"
 printf '%s\n' "$version" > "$root/etc/banana/version"
 
 # Swap the EGL, GLES, GBM and Gallium runtime as a set.
@@ -114,4 +122,5 @@ sfdisk --verify "$card"
 gzip -n -6 -c "$card" > "$work/$image"
 gzip -dc "$work/$image" | cmp - "$card"
 ( cd "$work" && sha256sum "$image" "$package.tar" > SHA256SUMS )
-cp "$work/"{"$image","$package.tar",SHA256SUMS} "$output/"
+( cd "$work" && sha256sum "$package.tar" > SHA256SUMS-rgds-plus.txt )
+cp "$work/"{"$image","$package.tar",SHA256SUMS,SHA256SUMS-rgds-plus.txt} "$output/"
