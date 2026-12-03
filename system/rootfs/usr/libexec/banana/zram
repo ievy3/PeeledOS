@@ -1,0 +1,67 @@
+#!/bin/sh
+# Compressed swap in RAM for the RG DS Plus. Requires a kernel with swap and zram.
+# Idle pages stay in RAM in compressed form, so swap does not write to the SD card.
+#   zram start     make /dev/zram0, format it as swap and switch it on (rcS runs this once at boot, in the background)
+#   zram stop      switch it off again (everything in it has to fit back into free memory)
+#   zram status    the swap in use and how well it compresses
+# Defaults: half of the memory, LZ4, swappiness 100. They can be changed without rebuilding the system, in
+# /data/banana/zram.conf ("key = value" lines, read at boot):
+#   zram = off          no zram at all
+#   percent = 50        the swap's size, in percent of the memory (10-150)
+#   comp = lz4          lz4 (fastest) or zstd (packs about a third tighter, several times slower)
+#   swappiness = 100    0-200: how readily the kernel moves idle memory there rather than dropping file cache
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+DEV=zram0
+SYS=/sys/block/$DEV
+RUN=${BANANA_RUN:-/run/banana}
+CONF=${BANANA_DATA:-/data/banana}/zram.conf
+say() { echo "zram: $*"; echo "$*" > "$RUN/zram" 2>/dev/null; }
+get() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONF" 2>/dev/null | tail -n 1 | tr -d '\r\t '; }
+# num <value> <min> <max> <default>: the value when it is a number in that range, else the default
+num() {
+    case $1 in ''|*[!0-9]*) echo "$4"; return ;; esac
+    [ ${#1} -le 4 ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ] && echo "$1" || echo "$4"
+}
+active() { grep -q "^/dev/$DEV[[:space:]]" /proc/swaps 2>/dev/null; }
+
+case $1 in
+start)
+    # (a kernel without it, BananaOS's own: nothing to do, and nothing wrong)
+    [ -e /proc/swaps ] && [ -d $SYS ] || { say "off: this kernel has no zram"; exit 0; }
+    active && { say "already on"; exit 0; }
+    [ "$(get zram)" = off ] && { say "off: switched off in $CONF"; exit 0; }
+    PERCENT=$(num "$(get percent)" 10 150 50)
+    SWAPPINESS=$(num "$(get swappiness)" 0 200 100)
+    COMP=$(get comp); case $COMP in lz4|zstd) ;; *) COMP=lz4 ;; esac
+    KB=$(awk '/^MemTotal:/ { print $2 }' /proc/meminfo)
+    [ "${KB:-0}" -gt 0 ] || { say "failed: no MemTotal"; exit 1; }
+    SIZE=$(( KB * PERCENT / 100 * 1024 ))
+    # the compressor before the size (it can't be changed once the size is set)
+    echo $COMP > $SYS/comp_algorithm 2>/dev/null || COMP="$(sed -n 's/.*\[\(.*\)\].*/\1/p' $SYS/comp_algorithm) (kernel default)"
+    echo $SIZE > $SYS/disksize 2>/dev/null || { say "failed: disksize $SIZE refused"; exit 1; }
+    mkswap /dev/$DEV > /dev/null 2>&1 && swapon -p 100 /dev/$DEV 2>/dev/null ||
+        { echo 1 > $SYS/reset 2>/dev/null; say "failed: mkswap or swapon"; exit 1; }
+    echo $SWAPPINESS > /proc/sys/vm/swappiness
+    # one page at a time: reading neighbours ahead helps a disk, in RAM it only decompresses pages nobody asked for
+    echo 0 > /proc/sys/vm/page-cluster
+    say "on: $(( SIZE / 1048576 )) MB ($PERCENT% of memory), $COMP, swappiness $SWAPPINESS"
+    ;;
+stop)
+    active || { say "off"; exit 0; }
+    swapoff /dev/$DEV || { echo "zram: swapoff failed (not enough free memory to take it back?)" >&2; exit 1; }
+    echo 1 > $SYS/reset 2>/dev/null
+    echo 0 > /proc/sys/vm/swappiness      # (BananaOS's own value, /etc/sysctl.d/banana.conf)
+    echo 3 > /proc/sys/vm/page-cluster
+    say "off: stopped"
+    ;;
+status)
+    cat "$RUN/zram" 2>/dev/null
+    cat /proc/swaps 2>/dev/null || { echo "this kernel has no swap"; exit 0; }
+    [ -r $SYS/mm_stat ] && read orig compr used rest < $SYS/mm_stat &&
+        echo "in zram: $(( orig / 1048576 )) MB of memory, compressed to $(( compr / 1048576 )) MB, taking $(( used / 1048576 )) MB of RAM"
+    echo "compressor: $(cat $SYS/comp_algorithm 2>/dev/null)"
+    echo "swappiness: $(cat /proc/sys/vm/swappiness)"
+    ;;
+*)
+    echo "usage: zram start | stop | status" >&2; exit 2 ;;
+esac

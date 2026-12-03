@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ $# != 5 ]]; then
+    echo "Usage: bash $0 BASE_CARD.img.gz BASE.update.tar ZRAM.update.tar MESA_DESTDIR OUTPUT_DIR" >&2
+    exit 2
+fi
+
+repo=$(cd "$(dirname "$0")/../.." && pwd)
+version=$(cat "$repo/VERSION")
+card_archive=$(realpath -e "$1")
+base_archive=$(realpath -e "$2")
+kernel_archive=$(realpath -e "$3")
+mesa_lib=$(realpath -e "$4/usr/lib")
+mkdir -p "$5"
+output=$(realpath -e "$5")
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+image="PeeledOS-${version##*-peeled.}-rgds-plus.img.gz"
+package="banana-rgds-plus-$version.update"
+for name in "$image" "$package.tar" SHA256SUMS; do
+    if [[ -e "$output/$name" ]]; then
+        echo "Output already exists: $output/$name" >&2
+        exit 1
+    fi
+done
+
+dtb=rk3568-anbernic-rg-ds-plus.dtb
+for kind in base kernel; do
+    mkdir "$work/$kind"
+    archive=$base_archive
+    [[ $kind != kernel ]] || archive=$kernel_archive
+    tar -xf "$archive" -C "$work/$kind" --strip-components=1
+    (
+        cd "$work/$kind"
+        test "$(cat board)" = rgds-plus
+        sha256sum --check sha256sums
+        test -s Image && test -s "$dtb" && test -s rootfs.squashfs
+    )
+done
+
+unsquashfs -no-progress -d "$work/rootfs" "$work/base/rootfs.squashfs"
+unsquashfs -no-progress -d "$work/kernel-root" "$work/kernel/rootfs.squashfs" lib/modules
+root="$work/rootfs"
+mv "$root/lib/modules" "$work/base-modules"
+cp -a "$work/kernel-root/lib/modules" "$root/lib/"
+install -m 0755 "$repo/system/rootfs/etc/init.d/rcS" "$root/etc/init.d/rcS"
+install -m 0755 "$repo/system/rootfs/usr/libexec/banana/zram" "$root/usr/libexec/banana/zram"
+printf '%s\n' "$version" > "$root/etc/banana/version"
+
+# Swap the EGL, GLES, GBM and Gallium runtime as a set.
+test -s "$mesa_lib/libgallium-26.3.1.so"
+test -s "$mesa_lib/gbm/dri_gbm.so"
+for library in EGL GLESv2 gbm; do
+    test -L "$mesa_lib/lib$library.so"
+    cp -a "$mesa_lib/lib$library.so"* "$root/usr/lib/"
+done
+cp -a "$mesa_lib/libgallium-26.3.1.so" "$root/usr/lib/"
+cp -a "$mesa_lib/gbm/dri_gbm.so" "$root/usr/lib/gbm/"
+rm "$root/usr/lib/libgallium-25.0.7.so"
+
+mkdir "$work/$package"
+slot="$work/$package"
+cp "$work/kernel/"{Image,"$dtb",board} "$slot/"
+printf '%s\n' "$version" > "$slot/VERSION"
+mksquashfs "$root" "$slot/rootfs.squashfs" -comp lz4 -Xhc -b 131072 -noappend -no-progress
+test "$(stat -c %s "$slot/rootfs.squashfs")" -le 268435456
+( cd "$slot" && sha256sum Image "$dtb" rootfs.squashfs > sha256sums )
+tar -C "$work" -cf "$work/$package.tar" "$package"
+
+# Preserve the original card's GPT, U-Boot and second boot slot.
+card="$work/card.img"
+gzip -dc "$card_archive" > "$card"
+sfdisk --json "$card" | python3 -c '
+import json
+import sys
+
+table = json.load(sys.stdin)["partitiontable"]
+parts = [(p["name"], p["start"], p["size"]) for p in table["partitions"]]
+expected = [("boot", 32768, 131072),
+            ("banana-root-a", 163840, 524288),
+            ("banana-root-b", 688128, 524288)]
+if table["sectorsize"] != 512 or parts != expected:
+    sys.exit("Unexpected RG DS Plus card layout")
+'
+mtype -i "$card@@16M" ::/extlinux/extlinux.conf > "$work/extlinux.conf"
+sed "s/@DTB@/${dtb%.dtb}/g" "$repo/buildroot/board/rgds/extlinux.conf.in" | diff - "$work/extlinux.conf"
+for file in Image "$dtb"; do
+    mcopy -o -i "$card@@16M" "$slot/$file" "::/a/$file"
+    mtype -i "$card@@16M" "::/a/$file" | cmp - "$slot/$file"
+done
+dd if=/dev/zero of="$card" bs=1M seek=80 count=256 conv=notrunc status=none
+dd if="$slot/rootfs.squashfs" of="$card" bs=1M seek=80 conv=notrunc status=none
+cmp -n "$(stat -c %s "$slot/rootfs.squashfs")" -i 83886080:0 "$card" "$slot/rootfs.squashfs"
+sfdisk --verify "$card"
+gzip -n -6 -c "$card" > "$work/$image"
+gzip -dc "$work/$image" | cmp - "$card"
+( cd "$work" && sha256sum "$image" "$package.tar" > SHA256SUMS )
+cp "$work/"{"$image","$package.tar",SHA256SUMS} "$output/"

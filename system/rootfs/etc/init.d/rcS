@@ -107,6 +107,10 @@ machine_id() {
 }
 machine_id /data/banana/machine-id /run/banana/machine-id
 mark "rcS: data partition ready"
+# Enable compressed swap only when this kernel exposes zram.
+if [ -d /sys/block/zram0 ]; then
+    /usr/libexec/banana/zram start >/dev/null 2>&1 &
+fi
 # the boot partition, read-only (the panel tuner writes the DTB there once)
 mount -t vfat -o ro,noatime ${DISK}p1 /boot 2>/dev/null
 
