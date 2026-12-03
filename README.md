@@ -16,6 +16,7 @@ The previews show the three v7 animations across both screens. Press **A** or **
 
 | Version | Changes |
 | --- | --- |
+| **v7.4** | Peel ships with the rt10 3DS core. It batches code-module invalidation and reduces repeated GPU memory copies to shorten stalls in scenes such as wild battle transitions. |
 | **v7.3** | Online updates use the PeeledOS GitHub release feed. The system shows the installed PeeledOS version, and the RG DS Plus boot art covers both supported menu resolutions. |
 | **v7.2** | Built-in Peel v1 and the RG DS Plus rt9b core. Select a game from the Nintendo 3DS shelf to start Peel. Existing Peel save directories are detected automatically. |
 | **v7.1** | Linux 7.2.7 with LZ4-compressed zram swap and Mesa 26.3.1 with Panfrost shader sharing and NIR caching. |
@@ -23,12 +24,12 @@ The previews show the three v7 animations across both screens. Press **A** or **
 
 ## Install
 
-The current build is `0.5.3.6-peeled.v7.3` for the **RG DS Plus**. Installers are currently available as local builds. Verify them with the accompanying `SHA256SUMS`.
+The current test build is `0.5.3.6-peeled.v7.4` for the **RG DS Plus**. Download it from [PeeledOS v7.4](https://github.com/ievy3/PeeledOS/releases/tag/v7.4) and verify it with the accompanying `SHA256SUMS`.
 
 | Starting point | File |
 | --- | --- |
-| A fresh microSD card | `PeeledOS-v7.3-rgds-plus.img.gz` |
-| An existing RG DS Plus BananaOS or PeeledOS card | `banana-rgds-plus-0.5.3.6-peeled.v7.3.update.tar` |
+| A fresh microSD card | `PeeledOS-v7.4-rgds-plus.img.gz` |
+| An existing RG DS Plus BananaOS or PeeledOS card | `banana-rgds-plus-0.5.3.6-peeled.v7.4.update.tar` |
 
 ### New card
 
@@ -42,11 +43,11 @@ The current build is `0.5.3.6-peeled.v7.3` for the **RG DS Plus**. Installers ar
 2. Open **Settings → System → Update** and select the package.
 3. Restart into the new system slot when prompted. The previous slot stays available under **Settings → System → Previous version**.
 
-On v7.3, **Check for updates** looks for a compatible package in [PeeledOS GitHub Releases](https://github.com/ievy3/PeeledOS/releases). Use the local install steps above while the release feed is empty.
+Starting with v7.3, **Check for updates** looks for a compatible package in [PeeledOS GitHub Releases](https://github.com/ievy3/PeeledOS/releases). Enable **Test versions** to see the v7.4 prerelease.
 
 ## Play 3DS games with Peel
 
-Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the rt9b core and displays the game across both screens.
+Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the rt10 core and displays the game across both screens.
 
 On a fresh card, Peel stores saves under `/data/peel/save`. Development cards with an existing `/data/3ds-dev/save` directory keep using it. Save from within the game before exiting.
 
@@ -67,6 +68,7 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
+- **v7.4** reached first-time setup and the menu from a fresh SD image in QEMU. The SD image and update archive contain the same filesystem with the Peel rt10 release runtime. That runtime started Pokémon Ultra Moon and Fire Emblem Fates on an RG DS Plus in separate handheld tests. Testing the finished v7.4 firmware on the handheld is pending.
 - **v7.3** reached the menu from a fresh SD image in QEMU. The full archive installed to the inactive slot in the updater test harness. A separate QEMU run booted v7.3 from slot B and switched back to v7.2 in slot A with the data file intact. The PeeledOS release feed returned an empty list.
 - **v7.2** reached the menu from the full SD image in QEMU. The ARM64 core loaded, and a test entry on the 3DS shelf reached the menu's launch flow. The SD image, update archive and source archive passed SHA-256 verification.
 - **v7.1** activated LZ4 zram in QEMU. The packaged ARM64 EGL, GLES and GBM libraries loaded against the system's libraries.
@@ -96,6 +98,6 @@ make test       # Headless menu and system checks
 
 PeeledOS builds on work by JorreFog and the BananaOS contributors. [Upstream project and credits](https://github.com/JorreFog/BananaLinux)
 
-Peel uses the Azahar libretro core with RG DS Plus changes. The local installer output includes the corresponding core source and build settings. [Azahar RF](https://github.com/rfandango/azahar-rf)
+Peel uses the Azahar libretro core with RG DS Plus changes. The v7.4 release includes the corresponding Peel, Azahar and Mesa sources and build scripts. [Azahar RF](https://github.com/rfandango/azahar-rf)
 
 [MIT license](LICENSE) · [Third-party licenses](THIRD_PARTY.md) · [Mesa license](https://docs.mesa3d.org/license.html)
