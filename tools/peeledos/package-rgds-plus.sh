@@ -51,10 +51,22 @@ install -m 0755 "$repo/system/rootfs/etc/init.d/rcS" "$root/etc/init.d/rcS"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/zram" "$root/usr/libexec/banana/zram"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/update" "$root/usr/libexec/banana/update"
 install -m 0755 "$menu_binary" "$root/usr/bin/banana-ui"
+install -D -m 0644 "$repo/ui/assets/lang/ko.tsv" "$root/usr/share/banana/lang/ko.tsv"
+credits="$root/etc/banana/credits.txt"
+{
+    cat "$repo/tools/peeledos/credits.txt"
+    if [[ -f "$credits" ]]; then
+        printf '\n'
+        sed 's/^\[/[BananaOS /' "$credits"
+    fi
+} > "$work/credits.txt"
+install -m 0644 "$work/credits.txt" "$credits"
 install -d "$root/usr/share/banana/splash/peeled"
 for asset in logo console-dark console-light; do
     install -m 0644 "$repo/ui/assets/rnds/$asset@"{1x,1.6x}.png "$root/usr/share/banana/rnds/"
 done
+install -m 0644 "$repo/ui/assets/rnds/systems.cfg" "$root/usr/share/banana/rnds/systems.cfg"
+install -D -m 0644 "$repo/ui/assets/rnds/icons/3ds.png" "$root/usr/share/banana/rnds/icons/3ds.png"
 install -m 0644 "$repo/ui/assets/splash/peeled/"*.png "$root/usr/share/banana/splash/peeled/"
 printf '%s\n' "$version" > "$root/etc/banana/version"
 

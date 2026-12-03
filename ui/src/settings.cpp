@@ -325,6 +325,11 @@ namespace banana
 	// two texts joined, each translated on its own: the joined text has no line of its own in a translation, so a help
 	// with a note added for one handheld (the RG DS Plus's shader note) stayed English (i18n report, 2026-10-25)
 	static std::string joinTr(const std::string& a, const std::string& b) { return lang::tr(a) + " " + lang::tr(b); }
+	static std::string installedVersion()
+	{
+		const char* version = getenv("BANANA_VERSION");
+		return version ? version : readLine("/etc/banana/version");
+	}
 	static const char* PLUS_SHADER_NOTE = "On the Plus a shader also heats the chip: a heavy 3D game can drop frames after a few minutes. Give such a game None on its own page (X in the library).";
 
 	// Settings > Nintendo DS > Shader's choices: Banana's shaders, then the card's own (banana/shaders/<name>.frag,
@@ -774,7 +779,10 @@ namespace banana
 			"", "reset_emulator", { "" }, { "" }, Item::ACTION);
 		add(S, "gear", "About", "", "", "about", {}, {}, Item::INFO);
 		if (!readCredits().empty())
-			add(S, "gear", "Credits", "The people who made this version of BananaOS: development, translations, testing and thanks. A opens the list.", "", "credits", {}, {}, Item::PAGE);
+			add(S, "gear", "Credits", peeled::isVersion(installedVersion())
+				? "PeeledOS port and BananaOS contributors. A opens the credits."
+				: "The people who made this version of BananaOS: development, translations, testing and thanks. A opens the list.",
+				"", "credits", {}, {}, Item::PAGE);
 		add(S, "gear", "Hotkeys", "The buttons that do something everywhere, and in the menu.", "", "hotkeys", {}, {}, Item::PAGE);
 		// (PR #94, swouapiy) last in System, and there only once unlocked: A seven times on About (settings.conf's
 		// developer); groupEnd leaves it out until then
@@ -1038,7 +1046,7 @@ namespace banana
 
 	void Settings::refreshInfo()
 	{
-		{ const char* tv = getenv("BANANA_VERSION"); version = tv ? tv : readLine("/etc/banana/version"); }	// (the tests: as the update script)
+		version = installedVersion();
 		slot = readLine("/run/banana/slot");
 		board = peeled::boardId();
 		std::string model;
@@ -3488,7 +3496,7 @@ namespace banana
 		message.clear();
 		ustatus.clear();
 		applying = false; updated = false; installView = false;
-		{ const char* tv = getenv("BANANA_VERSION"); version = tv ? tv : readLine("/etc/banana/version"); }
+		version = installedVersion();
 		slot = readLine(runDir + "/slot");
 		board = peeled::boardId();
 		listPkgs();
