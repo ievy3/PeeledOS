@@ -27,6 +27,21 @@ The packaged AArch64 core loads in QEMU, and the 3DS shelf sends the selected ga
 
 Place your own decrypted game dumps in `roms/3ds/` on the data partition and select a game from the **Nintendo 3DS** shelf. Peel starts automatically. Existing Peel saves under `/data/3ds-dev/save` remain available. Fresh cards use `/data/peel/save`.
 
+### In-game shortcuts
+
+Use the handheld's **F** button. For a combination, hold **F** first and then press the second button.
+
+| Shortcut | Action |
+| --- | --- |
+| Tap **F**, or press **F + X** | Pause and open the Peel menu |
+| **F + START** | Exit the game and return to the PeeledOS menu |
+| **F + R2** | Toggle fast-forward |
+| **F + SELECT** | Save a PNG screenshot to `screenshots/` on the data partition |
+| **F + Y** | Toggle the FPS counter on the top screen |
+| **F + Volume +/−** | Adjust screen brightness |
+
+In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or brightness, and **A** to select. You can also tap an option on the bottom screen. Press **B**, **START**, or tap **F** to resume. Save progress from the game's own save menu before exiting.
+
 ## Build
 
 On Linux, `make rgds-plus` builds the RG DS Plus image with the zram kernel configuration. For menu development, use `make ui` and `make test`. [Architecture](docs/ARCHITECTURE.md)
