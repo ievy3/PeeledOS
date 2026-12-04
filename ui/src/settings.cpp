@@ -330,6 +330,12 @@ namespace banana
 		const char* version = getenv("BANANA_VERSION");
 		return version ? version : readLine("/etc/banana/version");
 	}
+	static bool hasPeelRuntime()
+	{
+		static const bool installed = access("/usr/lib/peel/peel", X_OK) == 0;
+		return installed;
+	}
+	static constexpr char DS_AND_3DS[] = "Nintendo DS / 3DS";
 	static const char* PLUS_SHADER_NOTE = "On the Plus a shader also heats the chip: a heavy 3D game can drop frames after a few minutes. Give such a game None on its own page (X in the library).";
 
 	// Settings > Nintendo DS > Shader's choices: Banana's shaders, then the card's own (banana/shaders/<name>.frag,
@@ -523,6 +529,20 @@ namespace banana
 			"", "ds_name", {}, {}, Item::PAGE);
 		add(N, "nds", "SuperDrastic", "SuperDrastic's own settings: picture, speed, sound and its hotkeys.", "", "nds_superdrastic", {}, {}, Item::PAGE);
 		add(N, "nds", "BananaDS", "BananaDS's own settings: picture, speed, sound and its hotkeys.", "", "nds_bananads", {}, {}, Item::PAGE);
+		const bool hasPeel = hasPeelRuntime();
+		if (hasPeel)
+		{
+			const char* P3 = "Nintendo 3DS";
+			add(DS_AND_3DS, "nds", N, "Emulator, buttons and other settings for Nintendo DS games.", "", "settings_nds", {}, {}, Item::PAGE);
+			add(DS_AND_3DS, "3ds", P3, "Resolution, system language and hotkeys for 3DS games in Peel.", "", "settings_3ds", {}, {}, Item::PAGE);
+			add(P3, "3ds", "3D resolution", "The resolution Peel draws at. Higher values can slow games down. Changes apply the next time you launch a game.",
+				menu, "peel_resolution", { "Use existing Peel setting", "1×", "1.5×", "2×" }, { "default", "1", "1.5", "2" });
+			add(P3, "3ds", "3DS language", "The emulated 3DS system language. Games that support it can use it the next time they launch.",
+				menu, "peel_language",
+				{ "Use existing Peel setting", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish", "Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese" },
+				{ "default", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish", "Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese" });
+			add(P3, "3ds", "Hotkeys", "The buttons you can use while playing a 3DS game in Peel.", "", "hotkeys_peel", {}, {}, Item::PAGE);
+		}
 		std::vector<std::string> shaderNames, shaderValues;
 		shaderChoices(data, shaderNames, shaderValues);
 		std::string shaderHelpS = "Sharp pixels: every DS pixel an exact square, no blur (4x4 on the RG DS Plus, 2x2 in a frame on the RG DS). Crisp: exact pixel-area scaling. Grid and LCD: the DS's screen grid. Colours: the DS's own, duller colours. CRT: a TV's scanlines. FSR: smooth edges, the heaviest. None: smooth scaling, no GPU work. Your own: .frag files in banana/shaders (letters, digits and . _ + - in the name).";
@@ -831,8 +851,15 @@ namespace banana
 				{ "F + L", "Load state", "In BananaDS: slot 1, loaded back." },
 			});
 			buttonRows("BananaDS hotkeys", "nds", dsHelp, "", "nds_btn_", "", {}, {}, Item::INFO);
+			if (hasPeel)
+				rows("Peel hotkeys", "3ds", {
+					{ "F", "Its menu", "Tap F to open the Peel menu during a game." },
+					{ "F + START", "Quit", "Return from the 3DS game to the game list." },
+					{ "F + SELECT", "Screenshot", "Save a screenshot of the 3DS game." },
+					{ "F + R2", "Fast-forward", "Toggle fast-forward in Peel." },
+				});
 		}
-		// Power: Y on the groups (no tile of its own: the grid is the six above), straight from the home screen's START
+		// Power: Y on the groups (no tile of its own), straight from the home screen's START
 		// the DS buttons page (Nintendo DS > Buttons): L2, R2, L3 and R3's jobs in banana/settings.conf (nds_btn_*, defaults
 		// in settings_defaults.cpp), given to both emulators as they start (nds-buttons: BananaDS's input.<button>, DraStic's
 		// controls and SuperDrastic's DSFLIP_SWAP_BUTTONS). The other buttons are the DS's own, as printed
@@ -927,7 +954,7 @@ namespace banana
 		// The grid's tiles and each page's rows most used first (ORDER, by section and label); what ORDER doesn't name keeps
 		// the order it was added in, after what it does name
 		static const std::vector<std::pair<std::string, std::vector<std::string>>> ORDER = {
-			{ "", { "Nintendo DS", "Other systems", "Display & sound", "Network", "Sleep & power", "System" } },	// the tiles
+			{ "", { DS_AND_3DS, "Nintendo DS", "Other systems", "Display & sound", "Network", "Sleep & power", "System" } },	// the tiles
 			{ "Nintendo DS", { "Emulator", "Buttons", "SuperDrastic", "BananaDS", "Quick resume", "DS language", "DS name" } },
 			{ "Other systems", { "Buttons", "Picture & sound", "Quick resume", "Screen", "Second screen", "Emulators", "Frontend", "RetroAchievements", "Reset RetroArch" } },
 			{ "Display & sound", { "Volume", "Speaker EQ", "Top brightness", "Bottom brightness", "Theme", "Accent colour", "Shown systems", "Menu sounds", "Screen colours", "Menu look", "Text on accent" } },
@@ -1160,7 +1187,10 @@ namespace banana
 		devOn = getConfValue(data + "/settings.conf", "developer", "off") == "on";
 		aboutTaps = 0;
 		if (!devOn && (items[sel].key == "developer" || items[sel].section == "Developer options")) sel = 0;
-		gsel = std::min(groupOf(sel), gridCount() - 1);	// (Power has no tile: back on the first)
+		const std::string parent = sectionPath(items[sel].section).front();
+		auto tileEnd = groups.begin() + gridCount();
+		auto tile = std::find(groups.begin(), tileEnd, parent);
+		gsel = tile == tileEnd ? 0 : (int)(tile - groups.begin());
 		{
 			ConfMemo memo;	// (every row's file read once)
 			for (auto& it : items) load(it);
@@ -1273,6 +1303,8 @@ namespace banana
 				{ "nds_bananads", "BananaDS" },
 				{ "hotkeys_sd", "SuperDrastic hotkeys" },
 				{ "hotkeys_bds", "BananaDS hotkeys" },
+				{ "settings_3ds", "Nintendo 3DS" },
+				{ "hotkeys_peel", "Peel hotkeys" },
 					{ "ra_second", "Second screen", "retroarch_panel" },
 				{ "ra_picture", "Picture & sound" },	// (a submenu: its shader's "Off" is not the page's state)
 				{ "ra_cores", "Emulators" },
@@ -1287,6 +1319,7 @@ namespace banana
 				{ "hs_systems", "Home server systems" },
 				{ "developer", "Developer options" },	// (PR #94: System's last row, once unlocked)
 			};
+			if (hasPeelRuntime()) v.push_back({ "settings_nds", "Nintendo DS" });
 			for (const auto& sys : RA_SYSTEMS) v.push_back({ raButtonsKey(sys), raButtonsSection(sys) });
 			return v;
 		}();
@@ -1787,6 +1820,11 @@ namespace banana
 			float ry = 82 + r * 64;
 			if (downY < ry || downY > ry + 56) continue;
 			int i = top + r;
+			if (items[i].section == DS_AND_3DS)
+			{
+				sel = i;
+				return change(1);
+			}
 			if (i != sel) { sel = i; armed = -1; return MOVED; }
 			// the selected row: its value's left half steps back, the rest forward
 			return change(downX < 400 && items[i].kind != Item::ACTION ? -1 : 1);
@@ -2272,13 +2310,14 @@ namespace banana
 		text(sub, true, 17, 602 - sw, 31, p.muted);
 		advance();
 		aGroup = -1;	// (the list starts still when a group opens)
-		for (int g = 0; g < (int)groups.size() && g < 6; g++) box("slot", false, 18 + (g % 3) * 204, 82 + (g / 3) * 166, 196, 158);
+		const int nTiles = gridCount();
+		for (int g = 0; g < nTiles; g++) box("slot", false, 18 + (g % 3) * 204, 82 + (g / 3) * 166, 196, 158);
 		box("pick", true, 18 + aCol * 204, 82 + aRow * 166, 196, 158);
-		for (int g = 0; g < (int)groups.size() && g < 6; g++)
+		for (int g = 0; g < nTiles; g++)
 		{
 			bool on = std::fabs(g % 3 - aCol) < 0.5f && std::fabs(g / 3 - aRow) < 0.5f;
 			float x = 18 + (g % 3) * 204, y = 82 + (g / 3) * 166;
-			iconCentred(groupIcon[items[groupStart(g)].section], x + 98, y + 22, 2);
+			iconCentred(groupIcon[groups[g]], x + 98, y + 22, 2);
 			// centred when it fits; else in the tile's width, "..." or scrolling on the picked tile
 			auto centred = [&](const std::string& t, bool med, float size, float top, float w, const Color& c)
 			{
@@ -2286,7 +2325,15 @@ namespace banana
 				if (tw <= w) text(t, med, size, x + 98 - tw / 2, top, c);
 				else textFit(t, med, size, x + 98 - w / 2, top, w, c, on);
 			};
-			centred(groups[g], true, 19, y + 84, 180, on ? p.onPick : p.ink);
+			const Color title = on ? p.onPick : p.ink;
+			if (groups[g] == DS_AND_3DS)
+			{
+				AsNamed names(*this, true);
+				centred("Nintendo", true, 25, y + 82, 180, title);
+				centred("DS / 3DS", true, 25, y + 111, 180, title);
+				continue;
+			}
+			centred(groups[g], true, 19, y + 84, 180, title);
 			// (two names when they fit, else the first alone: "sleep when idle, closing t..." read as cut off, bug hunt
 			// 0.5.1.1 BUG-ui-1 / BUG-plus-1)
 			std::string hint = groupHint(g);

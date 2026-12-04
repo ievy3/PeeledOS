@@ -27,6 +27,52 @@ PEEL_OPTS=$runtime/core-options.cfg
 [ ! -f "$legacy/core-options.cfg" ] || PEEL_OPTS=$legacy/core-options.cfg
 [ ! -f "$state/core-options.cfg" ] || PEEL_OPTS=$state/core-options.cfg
 
+# Apply menu overrides to a per-launch copy. The selected Peel options file stays intact.
+settings=${BANANA_DATA:-/data/banana}/settings.conf
+if [ -r "$settings" ]; then
+    peel_setting() {
+        awk -v key="$1" '
+            { eq = index($0, "=") }
+            eq {
+                name = substr($0, 1, eq - 1)
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+                if (name == key) value = substr($0, eq + 1)
+            }
+            END {
+                gsub(/^[[:space:]]+|[[:space:]]+$/, "", value)
+                if (value ~ /^".*"$/ || value ~ /^\047.*\047$/)
+                    value = substr(value, 2, length(value) - 2)
+                print value
+            }
+        ' "$settings"
+    }
+    resolution=$(peel_setting peel_resolution)
+    language=$(peel_setting peel_language)
+    case "$resolution" in 1|1.5|2) ;; *) resolution= ;; esac
+    case "$language" in
+        English|Japanese|French|Spanish|German|Italian|Dutch|Portuguese|Russian|Korean|"Traditional Chinese"|"Simplified Chinese") ;;
+        *) language= ;;
+    esac
+    if [ -n "$resolution$language" ]; then
+        if override=$(mktemp /run/peel-options.XXXXXX); then
+            trap 'rm -f "$override"' EXIT
+            if awk -v res="$resolution" -v lang="$language" '
+                BEGIN {
+                    if (res != "") printf "citra_resolution_factor = \"%s\"\n", res
+                    if (lang != "") printf "citra_language_value = \"%s\"\n", lang
+                }
+                res != "" && /^[[:space:]]*citra_resolution_factor[[:space:]]*=/ { next }
+                lang != "" && /^[[:space:]]*citra_language_value[[:space:]]*=/ { next }
+                { print }
+            ' "$PEEL_OPTS" > "$override"; then
+                PEEL_OPTS=$override
+            else
+                echo "Could not apply Peel settings to $PEEL_OPTS" >&2
+            fi
+        fi
+    fi
+fi
+
 HOME=$state
 XDG_CONFIG_HOME=$state
 GBM_BACKENDS_PATH=/usr/lib/gbm

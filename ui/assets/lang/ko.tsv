@@ -158,6 +158,26 @@ settings		Green, red when the battery is low, blinking red when nearly empty, am
 settings		Bright	밝게
 settings		Dim	어둡게
 settings		Nintendo DS	Nintendo DS
+settings		Nintendo DS / 3DS	Nintendo DS / 3DS
+settings		Nintendo 3DS	Nintendo 3DS
+settings		Emulator, buttons and other settings for Nintendo DS games.	DS 게임의 에뮬레이터, 버튼 등을 설정합니다.
+settings		Resolution, system language and hotkeys for 3DS games in Peel.	Peel로 실행하는 3DS 게임의 해상도, 본체 언어, 단축키입니다.
+settings		The resolution Peel draws at. Higher values can slow games down. Changes apply the next time you launch a game.	Peel의 3D 렌더링 해상도입니다. 높이면 게임이 느려질 수 있습니다. 다음 게임 실행부터 적용됩니다.
+settings		3DS language	3DS 본체 언어
+settings		The emulated 3DS system language. Games that support it can use it the next time they launch.	에뮬레이션하는 3DS의 본체 언어입니다. 해당 언어를 지원하는 게임에 다음 실행부터 적용됩니다.
+settings		Use existing Peel setting	기존 Peel 설정 사용
+settings		Korean	한국어
+settings		Dutch	네덜란드어
+settings		Portuguese	포르투갈어
+settings		Russian	러시아어
+settings		Traditional Chinese	중국어(번체)
+settings		Simplified Chinese	중국어(간체)
+settings		Peel hotkeys	Peel 단축키
+settings		The buttons you can use while playing a 3DS game in Peel.	Peel로 3DS 게임을 실행하는 동안 쓸 수 있는 단축키입니다.
+settings		Tap F to open the Peel menu during a game.	게임 중 F를 짧게 누르면 Peel 메뉴가 열립니다.
+settings		Return from the 3DS game to the game list.	3DS 게임을 종료하고 게임 목록으로 돌아갑니다.
+settings		Save a screenshot of the 3DS game.	3DS 게임 화면을 캡처합니다.
+settings		Toggle fast-forward in Peel.	Peel의 빨리 감기를 켜거나 끕니다.
 settings		Emulator	에뮬레이터
 settings		SuperDrastic: DraStic straight onto both panels, with its own governor. BananaDS: Banana's own emulator (melonDS's core). Both draw 3D with the Gengis Engine at 2x and have their menu on L3; each keeps its own settings below.	SuperDrastic: 자체 거버너를 갖추고 DraStic을 두 화면에 직접 출력합니다. BananaDS: Banana 자체 에뮬레이터(melonDS 코어)입니다. 둘 다 Gengis Engine으로 3D를 2x로 그리며 L3로 메뉴를 엽니다. 아래 설정은 각각 따로 저장됩니다.
 settings		SuperDrastic	SuperDrastic
