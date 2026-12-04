@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [[ $# != 7 ]]; then
-    echo "Usage: bash $0 BASE_CARD.img.gz BASE.update.tar ZRAM.update.tar MESA_DESTDIR PEEL_RUNTIME_DIR ARM64_BANANA_UI OUTPUT_DIR" >&2
+    echo "Usage: bash $0 BASE_CARD.img.gz BASE.update.tar KERNEL.update.tar MESA_DESTDIR PEEL_RUNTIME_DIR ARM64_BANANA_UI OUTPUT_DIR" >&2
     exit 2
 fi
 
@@ -50,6 +50,10 @@ cp -a "$work/kernel-root/lib/modules" "$root/lib/"
 install -m 0755 "$repo/system/rootfs/etc/init.d/rcS" "$root/etc/init.d/rcS"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/zram" "$root/usr/libexec/banana/zram"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/update" "$root/usr/libexec/banana/update"
+install -m 0755 "$repo/system/rootfs/usr/libexec/banana/run-3ds" "$root/usr/libexec/banana/run-3ds"
+for file in systems.conf systems.history; do
+    install -m 0644 "$repo/system/rootfs/etc/banana/$file" "$root/etc/banana/$file"
+done
 install -m 0755 "$menu_binary" "$root/usr/bin/banana-ui"
 install -D -m 0644 "$repo/system/rootfs/usr/share/licenses/banana-ui/Zstandard.txt" "$root/usr/share/licenses/banana-ui/Zstandard.txt"
 install -D -m 0644 "$repo/ui/assets/lang/ko.tsv" "$root/usr/share/banana/lang/ko.tsv"
@@ -71,16 +75,17 @@ install -D -m 0644 "$repo/ui/assets/rnds/icons/3ds.png" "$root/usr/share/banana/
 install -m 0644 "$repo/ui/assets/splash/peeled/"*.png "$root/usr/share/banana/splash/peeled/"
 printf '%s\n' "$version" > "$root/etc/banana/version"
 
-# Swap the EGL, GLES, GBM and Gallium runtime as a set.
+# Keep Peel's patched Mesa together under its own runtime. Store apps keep the base graphics stack.
+peel_mesa="$root/usr/lib/peel/mesa"
+install -d "$peel_mesa/gbm"
 test -s "$mesa_lib/libgallium-26.3.1.so"
 test -s "$mesa_lib/gbm/dri_gbm.so"
 for library in EGL GLESv2 gbm; do
     test -L "$mesa_lib/lib$library.so"
-    cp -a "$mesa_lib/lib$library.so"* "$root/usr/lib/"
+    cp -a "$mesa_lib/lib$library.so"* "$peel_mesa/"
 done
-cp -a "$mesa_lib/libgallium-26.3.1.so" "$root/usr/lib/"
-cp -a "$mesa_lib/gbm/dri_gbm.so" "$root/usr/lib/gbm/"
-rm -f "$root/usr/lib/libgallium-25.0.7.so"
+cp -a "$mesa_lib/libgallium-26.3.1.so" "$peel_mesa/"
+cp -a "$mesa_lib/gbm/dri_gbm.so" "$peel_mesa/gbm/"
 
 test -s "$peel_runtime/peel" && test -s "$peel_runtime/azahar_libretro.so"
 install -d "$root/usr/lib/peel" "$root/usr/share/licenses/peel"
@@ -89,15 +94,6 @@ install -m 0644 "$peel_runtime/azahar_libretro.so" "$root/usr/lib/peel/azahar_li
 install -m 0644 "$peel_runtime/LICENSE.txt" "$root/usr/share/licenses/peel/Azahar.txt"
 install -m 0644 "$repo/tools/peeledos/peel-core-options.cfg" "$root/usr/lib/peel/core-options.cfg"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/run-peel" "$root/usr/libexec/banana/run-peel"
-if grep -qxF '[3ds]' "$root/etc/banana/systems.conf"; then
-    echo "Base image already defines the 3DS shelf" >&2
-    exit 1
-fi
-printf '\n' >> "$root/etc/banana/systems.conf"
-cat "$repo/tools/peeledos/peel.system" >> "$root/etc/banana/systems.conf"
-printf '\n' >> "$root/etc/banana/systems.history"
-cat "$repo/tools/peeledos/peel.history" >> "$root/etc/banana/systems.history"
-
 mkdir "$work/$package"
 slot="$work/$package"
 cp "$work/kernel/"{Image,"$dtb",board} "$slot/"

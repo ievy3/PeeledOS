@@ -1,8 +1,0 @@
-[3ds]
-name = Nintendo 3DS
-maker = Nintendo
-folder = 3ds
-ext = 3ds cci cxi 3dsx zcci
-run = /usr/libexec/banana/run-peel %ROM%
-perf = performance
-always = yes

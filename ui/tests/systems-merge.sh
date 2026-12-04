@@ -64,6 +64,14 @@ eq old mysys name "My System"; eq old mysys run "/data/mine/run.sh %ROM%"
 [ "$(ids old | awk '{print $NF}')" = mysys ] || bad old "the card's own system isn't last: $(ids old)"
 [ -s "$T/old.err" ] && bad old "said something: $(cat "$T/old.err")"
 
+# A v7.6 card can acquire Pocket Native support while keeping its own 3DS settings.
+merge peeled '[3ds]\nfolder = my-3ds\next = 3ds cci cxi 3dsx zcci\nrun = /usr/libexec/banana/run-peel %ROM%\n'
+eq peeled 3ds folder my-3ds
+eq peeled 3ds ext '3ds cci cxi 3dsx zcci sh'
+eq peeled 3ds run '/usr/libexec/banana/run-3ds %ROM%'
+merge pocket '[3ds]\next = sh\nrun = /usr/libexec/banana/run-3ds %ROM%\n'
+eq pocket 3ds ext '3ds cci cxi 3dsx zcci sh'
+
 # a full copy of 0.5.2.2's list keeps Poketool's own tile ([rocknixdsbank], gone from 0.5.3: the Store's now): left
 # out; a system the image no longer has with a value of the user's own in it stays
 merge gone '[rocknixdsbank]\nname = Poketool\nmaker = ROCKNIXDS\nfolder = /usr/share/banana/apps/bank\next = app\nrun = /usr/libexec/banana/run-bank %ROM%\nperf = balanced\n[psx]\nperf = performance\n'
