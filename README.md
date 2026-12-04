@@ -47,6 +47,8 @@ Starting with v7.3, **Check for updates** looks for a compatible package in [Pee
 
 ## Play 3DS games with Peel
 
+<img src="docs/img/peeledos/peel-3ds.png" width="128" alt="Pixel art of a blue New Nintendo 3DS LL with Peel on its top screen">
+
 Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the rt10 core and displays the game across both screens.
 
 On a fresh card, Peel stores saves under `/data/peel/save`. Development cards with an existing `/data/3ds-dev/save` directory keep using it. Save from within the game before exiting.
