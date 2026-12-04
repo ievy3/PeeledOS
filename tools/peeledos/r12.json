@@ -1,0 +1,16 @@
+{
+  "version": "r12",
+  "base": "rt11",
+  "core_sha256": "161873345d0e5839241f9a4a9afb738aca87e35cf0e7fe2fe85ce76c00597ded",
+  "frontend_sha256": "208dbf50b0f62b756cacfc4c99d3d4afe91986e3d71d2478bfd2de81159d94a9",
+  "shader_cache_version_pin": "b82e1fb660199119d9179f90487cd2f9",
+  "builtin_keyblob": false,
+  "core_patches": [
+    "peel-native-downscale.patch",
+    "peel-box-downscale.patch",
+    "peel-smtiv-kr-ghosting.patch"
+  ],
+  "frontend_patch": "peel-menu-language.patch",
+  "menu_languages": ["en", "ko"],
+  "menu_language_fallback": "en"
+}

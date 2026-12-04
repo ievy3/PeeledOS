@@ -29,6 +29,7 @@ PEEL_OPTS=$runtime/core-options.cfg
 
 # Apply menu overrides to a per-launch copy. The selected Peel options file stays intact.
 settings=${BANANA_DATA:-/data/banana}/settings.conf
+menu_language=en
 if [ -r "$settings" ]; then
     peel_setting() {
         awk -v key="$1" '
@@ -46,6 +47,8 @@ if [ -r "$settings" ]; then
             }
         ' "$settings"
     }
+    # The pause menu follows the OS UI, independently of the emulated 3DS language.
+    case $(peel_setting language) in ko) menu_language=ko ;; esac
     resolution=$(peel_setting peel_resolution)
     language=$(peel_setting peel_language)
     case "$resolution" in 1|1.5|2) ;; *) resolution= ;; esac
@@ -72,6 +75,8 @@ if [ -r "$settings" ]; then
         fi
     fi
 fi
+PEEL_MENU_LANGUAGE=$menu_language
+export PEEL_MENU_LANGUAGE
 
 HOME=$state
 XDG_CONFIG_HOME=$state

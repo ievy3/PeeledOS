@@ -1,0 +1,346 @@
+diff --git a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <bit>
+ #include <type_traits>
+ #include <boost/container/small_vector.hpp>
+ #include <boost/range/iterator_range.hpp>
+@@ -122,6 +123,11 @@
+     // still being loaded is looked at again
+     surface_set_epoch++;
+     late_frame++;
++    if (std::erase_if(native_downscales, [this](const NativeDownscale& target) {
++            return late_frame - target.frame > 1;
++        })) {
++        last_target.valid = false;
++    }
+     ServeLateReadbacks();
+     custom_tex_manager.TickFrame();
+     RunGarbageCollector();
+@@ -403,7 +409,8 @@
+ }
+ 
+ template <class T>
+-bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
++bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config,
++                                                    bool filter_tiled_downscales) {
+     const DebugScope scope{runtime, Common::Vec4f{0.f, 0.f, 1.f, 1.f},
+                            "RasterizerCache::AccelerateDisplayTransfer ({})", config.DebugName()};
+ 
+@@ -437,16 +444,26 @@
+                            Pica::BytesPerPixel(config.output_format);
+     }
+ 
+-    auto [src_surface_id, src_rect] = GetSurfaceSubRect(src_params, ScaleMatch::Ignore, true);
++    const auto source_match = IsNativeDownscale(src_params) ? ScaleMatch::Exact : ScaleMatch::Ignore;
++    auto [src_surface_id, src_rect] = GetSurfaceSubRect(src_params, source_match, true);
+     if (!src_surface_id) {
+         return false;
+     }
+ 
+-    dst_params.res_scale = slot_surfaces[src_surface_id].res_scale;
+-    dst_params.sample_count = slot_surfaces[src_surface_id].sample_count;
+-
+-    const auto [dst_surface_id, dst_rect] =
+-        GetSurfaceSubRect(dst_params, ScaleMatch::Upscale, false);
++    // A tiled 2x2 downsample produces texels that the game can sample again (e.g. bloom).
++    // Preserving host-resolution detail in those texels separates the blur taps on screen.
++    const auto& input = slot_surfaces[src_surface_id];
++    const bool native_copy = filter_tiled_downscales && config.scaling == config.ScaleXY &&
++                             src_params.is_tiled && dst_params.is_tiled &&
++                             src_params.width % 2 == 0 && src_params.height % 2 == 0 &&
++                             !input.IsCustom() && input.type == SurfaceType::Color &&
++                             !True(input.flags & SurfaceFlagBits::ShadowSource) &&
++                             input.sample_count == 1;
++    dst_params.res_scale = native_copy ? Common::ResolutionScale{} : input.res_scale;
++    dst_params.sample_count = input.sample_count;
++
++    const auto match = native_copy ? ScaleMatch::Exact : ScaleMatch::Upscale;
++    const auto [dst_surface_id, dst_rect] = GetSurfaceSubRect(dst_params, match, false);
+     if (!dst_surface_id) {
+         return false;
+     }
+@@ -465,12 +482,26 @@
+         return false;
+     }
+ 
+-    const TextureBlit texture_blit = {
++    TextureBlit texture_blit = {
+         .src_level = src_surface.LevelOf(src_params.addr),
+         .dst_level = dst_surface.LevelOf(dst_params.addr),
+         .src_rect = src_rect,
+         .dst_rect = dst_rect,
+     };
++    if (native_copy) {
++        // Guest buffers may overlap even when their different pitches require separate
++        // host textures. A blit into the very same host image needs the software path.
++        if (src_surface_id == dst_surface_id) {
++            return false;
++        }
++        if (!resolution_scale_factor.IsNative()) {
++            NoteNativeDownscale(dst_params);
++        }
++        texture_blit.native_src_rect = src_surface.GetSubRect(src_params);
++        if (config.flip_vertically) {
++            std::swap(texture_blit.native_src_rect->top, texture_blit.native_src_rect->bottom);
++        }
++    }
+     runtime.BlitTextures(src_surface, dst_surface, texture_blit);
+ 
+     InvalidateRegion(dst_params.addr, dst_params.size, dst_surface_id);
+@@ -606,7 +637,8 @@
+     // A surface takes on the scale of what it is filled from, except a shadow map that is
+     // kept small on purpose: that one is filled by shrinking
+     if (((src_scale > dst_scale) || (src_sample_count > dst_sample_count)) &&
+-        !IsNativeScaleShadowMap(dst_surface)) {
++        !IsNativeScaleShadowMap(dst_surface) &&
++        !(dst_scale.IsNative() && IsNativeDownscale(dst_surface))) {
+         dst_surface.ScaleUp(src_scale, src_sample_count);
+     }
+ 
+@@ -782,6 +814,11 @@
+         initial_flags |= SurfaceFlagBits::ShadowSource;
+     }
+     params.UpdateParams();
++    const bool native_downscale = IsNativeDownscale(params);
++    if (native_downscale) {
++        params.res_scale = Common::ResolutionScale{};
++    }
++    const auto match = native_downscale ? ScaleMatch::Exact : ScaleMatch::Ignore;
+     NoteFullSizeUse(params);
+ 
+     const u32 min_width = info.width >> max_level;
+@@ -793,7 +830,7 @@
+             return NULL_SURFACE_ID;
+         }
+         const auto [src_surface_id, rect] =
+-            GetSurfaceSubRect(params, ScaleMatch::Ignore, true, initial_flags);
++            GetSurfaceSubRect(params, match, true, initial_flags);
+ 
+         // CreateSurface can grow slot_surfaces, so take Surface& after it returns
+         params.res_scale = slot_surfaces[src_surface_id].res_scale;
+@@ -817,7 +854,7 @@
+         return NULL_SURFACE_ID;
+     }
+ 
+-    SurfaceId surface_id = GetSurface(params, ScaleMatch::Ignore, true, initial_flags);
++    SurfaceId surface_id = GetSurface(params, match, true, initial_flags);
+     return surface_id ? surface_id : NULL_SURFACE_ID;
+ }
+ 
+@@ -1012,7 +1049,11 @@
+     depth_params.pixel_format = PixelFormatFromDepthFormat(config.depth_format);
+     depth_params.UpdateParams();
+ 
+-    ApplyDownscaledTargetScale(color_params, depth_params);
++    if (using_color_fb && !using_depth_fb && !shadow_rendering && IsNativeDownscale(color_params)) {
++        color_params.res_scale = Common::ResolutionScale{};
++    } else {
++        ApplyDownscaledTargetScale(color_params, depth_params);
++    }
+ 
+     auto color_vp_interval = color_params.GetSubRectInterval(viewport_clamped);
+     auto depth_vp_interval = depth_params.GetSubRectInterval(viewport_clamped);
+@@ -1995,6 +2036,38 @@
+ }
+ 
+ template <class T>
++bool RasterizerCache<T>::IsNativeDownscale(const SurfaceParams& params) const {
++    if (!params.is_tiled || native_downscales.empty()) {
++        return false;
++    }
++    return std::ranges::any_of(native_downscales, [&](const NativeDownscale& target) {
++        return target.addr == params.addr && target.width == params.stride &&
++               target.format == params.pixel_format && params.height >= target.rows &&
++               params.height <= std::bit_ceil(target.rows);
++    });
++}
++
++template <class T>
++void RasterizerCache<T>::NoteNativeDownscale(const SurfaceParams& params) {
++    const auto target = std::ranges::find_if(native_downscales, [&](const NativeDownscale& entry) {
++        return entry.addr == params.addr && entry.width == params.width &&
++               entry.rows == params.height && entry.format == params.pixel_format;
++    });
++    if (target != native_downscales.end()) {
++        target->frame = late_frame;
++        return;
++    }
++    if (native_downscales.size() == 16) {
++        native_downscales.erase(
++            std::ranges::min_element(native_downscales, {}, &NativeDownscale::frame));
++    }
++    native_downscales.push_back(
++        {params.addr, params.end, params.width, params.height, params.pixel_format, late_frame});
++    last_target.valid = false;
++    ++surface_set_epoch;
++}
++
++template <class T>
+ bool RasterizerCache<T>::IsNativeScaleShadowMap(const SurfaceParams& surface) const {
+     if (!surface.res_scale.IsNative() || resolution_scale_factor.IsNative() ||
+         (Common::TraceMarkers::Experiments() & Common::TraceMarkers::LegacyShadowMapScale)) {
+@@ -2017,7 +2090,9 @@
+         }
+         const Common::ResolutionScale res_scale = src_surface.res_scale;
+         const u8 sample_count = src_surface.sample_count;
+-        if (res_scale > surface.res_scale && IsNativeScaleShadowMap(surface)) {
++        if (res_scale > surface.res_scale &&
++            (IsNativeScaleShadowMap(surface) ||
++             (surface.res_scale.IsNative() && IsNativeDownscale(surface)))) {
+             return false;
+         }
+         if ((res_scale > surface.res_scale) || (sample_count > surface.sample_count)) {
+@@ -2072,6 +2147,8 @@
+ 
+ template <class T>
+ void RasterizerCache<T>::ClearAll(bool flush) {
++    native_downscales.clear();
++    last_target.valid = false;
+     const auto flush_interval = PageMap::interval_type::right_open(0x0, 0xFFFFFFFF);
+     // Force flush all surfaces from the cache
+     if (flush) {
+@@ -2174,6 +2251,18 @@
+     }
+ 
+     const SurfaceInterval invalid_interval(addr, addr + size);
++
++    // A CPU write or a new high-resolution render can reuse these same guest bytes.
++    if (!native_downscales.empty() &&
++        (!region_owner_id || (slot_surfaces[region_owner_id].type != SurfaceType::Fill &&
++                              !slot_surfaces[region_owner_id].res_scale.IsNative()))) {
++        if (std::erase_if(native_downscales, [&](const NativeDownscale& target) {
++                return target.addr < invalid_interval.upper() && addr < target.end;
++            })) {
++            last_target.valid = false;
++            ++surface_set_epoch;
++        }
++    }
+ 
+     if (region_owner_id) {
+         Surface& region_owner = slot_surfaces[region_owner_id];
+@@ -2575,6 +2664,8 @@
+ 
+ template <class T>
+ void RasterizerCache<T>::UnregisterAll() {
++    native_downscales.clear();
++    last_target.valid = false;
+     FlushAll();
+     for (auto& [page, surfaces] : page_table) {
+         while (!surfaces.empty()) {
+diff --git a/src/video_core/rasterizer_cache/rasterizer_cache_base.h b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+--- a/src/video_core/rasterizer_cache/rasterizer_cache_base.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+@@ -92,7 +92,8 @@
+     bool AccelerateTextureCopy(const Pica::DisplayTransferConfig& config);
+ 
+     /// Perform hardware accelerated display transfer according to the provided configuration
+-    bool AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config);
++    bool AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config,
++                                   bool filter_tiled_downscales = false);
+ 
+     /// Perform hardware accelerated memory fill according to the provided configuration
+     bool AccelerateFill(const Pica::MemoryFillConfig& config);
+@@ -438,6 +439,20 @@
+ 
+     std::vector<DownscaledTarget> downscaled_targets;
+ 
++    // The texture can be taller than the transferred rows (3DS textures are padded to
++    // powers of two). Match the base, row pitch and format as well as the row count.
++    struct NativeDownscale {
++        PAddr addr;
++        PAddr end;
++        u32 width;
++        u32 rows;
++        PixelFormat format;
++        u64 frame;
++    };
++    std::vector<NativeDownscale> native_downscales;
++    void NoteNativeDownscale(const SurfaceParams& params);
++    bool IsNativeDownscale(const SurfaceParams& params) const;
++
+     /// A colour buffer that a shadow map was rendered into
+     struct ShadowMapTarget {
+         PAddr addr;
+diff --git a/src/video_core/rasterizer_cache/utils.h b/src/video_core/rasterizer_cache/utils.h
+--- a/src/video_core/rasterizer_cache/utils.h
++++ b/src/video_core/rasterizer_cache/utils.h
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <optional>
+ #include <span>
+ #include "common/math_util.h"
+ #include "common/vector_math.h"
+@@ -52,6 +53,8 @@
+     u32 dst_layer;
+     Common::Rectangle<u32> src_rect;
+     Common::Rectangle<u32> dst_rect;
++    /// Source texels in guest coordinates for a filtered tiled display transfer.
++    std::optional<Common::Rectangle<u32>> native_src_rect{};
+ };
+ 
+ /// A conversion between two surfaces that hold the same guest bytes with different layouts
+diff --git a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+@@ -3,6 +3,7 @@
+ // Refer to the LICENSE.txt file included.
+ 
+ #include <cstdlib>
++#include <string_view>
+ #include <cstring>
+ #include <dlfcn.h>
+ #include <limits>
+@@ -1081,7 +1082,11 @@
+ 
+ bool RasterizerOpenGL::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
+     GL_THREAD_HOP_RESULT(AccelerateDisplayTransfer(config));
+-    return res_cache.AccelerateDisplayTransfer(config);
++    static const bool filter_tiled_downscales = [] {
++        const char* value = std::getenv("PEEL_NATIVE_TEXTURE_DOWNSCALE");
++        return !value || std::string_view{value} != "0";
++    }();
++    return res_cache.AccelerateDisplayTransfer(config, filter_tiled_downscales);
+ }
+ 
+ bool RasterizerOpenGL::AccelerateTextureCopy(const Pica::DisplayTransferConfig& config) {
+diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+@@ -353,10 +353,26 @@
+     // Note: shadow map is treated as RGBA8 format in PICA, as well as in the rasterizer cache, but
+     // doing linear intepolation componentwise would cause incorrect value.
+     const GLbitfield buffer_mask = MakeBufferMask(source.type);
+-    constexpr GLenum filter = GL_NEAREST;
+-    glBlitFramebuffer(blit.src_rect.left, blit.src_rect.bottom, blit.src_rect.right,
+-                      blit.src_rect.top, blit.dst_rect.left, blit.dst_rect.bottom,
+-                      blit.dst_rect.right, blit.dst_rect.top, buffer_mask, filter);
++    auto src = blit.src_rect;
++    GLenum filter = GL_NEAREST;
++    if (blit.native_src_rect) {
++        const auto& guest = *blit.native_src_rect;
++        if (!source.res_scale.IsNative()) {
++            // Resolve the requested region into the surface's existing guest-size texture.
++            // Filtering a 4:1 (or fractional) host rectangle directly only reads the middle
++            // samples, rather than the four guest pixels of the PICA box filter.
++            source.Attach(GL_DRAW_FRAMEBUFFER, blit.src_level, blit.src_layer, 0);
++            glBlitFramebuffer(src.left, src.bottom, src.right, src.top, guest.left, guest.bottom,
++                              guest.right, guest.top, GL_COLOR_BUFFER_BIT, GL_NEAREST);
++            source.Attach(GL_READ_FRAMEBUFFER, blit.src_level, blit.src_layer, 0);
++            dest.Attach(GL_DRAW_FRAMEBUFFER, blit.dst_level, blit.dst_layer);
++        }
++        src = guest;
++        filter = GL_LINEAR; // A 2:1 linear blit averages the four guest texels.
++    }
++    glBlitFramebuffer(src.left, src.bottom, src.right, src.top, blit.dst_rect.left,
++                      blit.dst_rect.bottom, blit.dst_rect.right, blit.dst_rect.top, buffer_mask,
++                      filter);
+ 
+     return true;
+ }

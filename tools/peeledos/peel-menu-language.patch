@@ -1,0 +1,35 @@
+--- a/peel/peel.c
++++ b/peel/peel.c
+@@ -996,6 +996,7 @@
+ }
+ enum { M_RESUME, M_VOL, M_BRIGHT, M_QUIT, M_N };
+ static void menu_run(void) {
++    const int korean = !strcmp(envs("PEEL_MENU_LANGUAGE", "en"), "ko");
+     // 화면 스레드가 올리던 것이 끝나기를 기다린다
+     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+     pthread_mutex_lock(&mx);
+@@ -1021,16 +1022,16 @@
+             m_rect(tx + tw / 2 - 70 * k, ty + th / 2 - 62 * k, 140 * k, 94 * k, 0x181818);
+             m_rect(tx + 20 * k, ty + th - 70 * k, tw - 40 * k, 66 * k, 0x181818);
+             m_ctext(tx + tw / 2, ty + th / 2 - 52 * k, 3 * k, 0xFFD21C, "Peel");
+-            m_ctext(tx + tw / 2, ty + th / 2 - 2 * k, 2 * k, 0xFFFFFF, "일시정지");
+-            m_ctext(tx + tw / 2, ty + th - 62 * k, k, 0xC0C0C0, "F+START 끝내기   F+SELECT 화면 저장");
+-            m_ctext(tx + tw / 2, ty + th - 44 * k, k, 0xC0C0C0, "F+R2 빨리 감기   F+Y FPS 표시");
+-            m_ctext(tx + tw / 2, ty + th - 22 * k, k, 0x909090, "위아래 선택  좌우 조절  A 확인  B 닫기");
++            m_ctext(tx + tw / 2, ty + th / 2 - 2 * k, 2 * k, 0xFFFFFF, korean ? "일시정지" : "Paused");
++            m_ctext(tx + tw / 2, ty + th - 62 * k, k, 0xC0C0C0, korean ? "F+START 끝내기   F+SELECT 화면 저장" : "F+START Quit   F+SELECT Screenshot");
++            m_ctext(tx + tw / 2, ty + th - 44 * k, k, 0xC0C0C0, korean ? "F+R2 빨리 감기   F+Y FPS 표시" : "F+R2 Fast-forward   F+Y FPS");
++            m_ctext(tx + tw / 2, ty + th - 22 * k, k, 0x909090, korean ? "위아래 선택  좌우 조절  A 확인  B 닫기" : "Up/Down Select  Left/Right Adjust  A OK  B Back");
+             for (int i = 0; i < M_N; i++) {
+                 char t[64];
+-                if (i == M_RESUME) snprintf(t, sizeof t, "계속하기");
+-                else if (i == M_VOL) { if (vol >= 0) snprintf(t, sizeof t, "음량  < %d%% >", vol); else snprintf(t, sizeof t, "음량  < >"); }
+-                else if (i == M_BRIGHT) { if (bri >= 0) snprintf(t, sizeof t, "밝기  < %d%% >", bri); else snprintf(t, sizeof t, "밝기  < >"); }
+-                else snprintf(t, sizeof t, "끝내기");
++                if (i == M_RESUME) snprintf(t, sizeof t, korean ? "계속하기" : "Resume");
++                else if (i == M_VOL) { if (vol >= 0) snprintf(t, sizeof t, korean ? "음량  < %d%% >" : "Volume  < %d%% >", vol); else snprintf(t, sizeof t, korean ? "음량  < >" : "Volume  < >"); }
++                else if (i == M_BRIGHT) { if (bri >= 0) snprintf(t, sizeof t, korean ? "밝기  < %d%% >" : "Brightness  < %d%% >", bri); else snprintf(t, sizeof t, korean ? "밝기  < >" : "Brightness  < >"); }
++                else snprintf(t, sizeof t, korean ? "끝내기" : "Quit");
+                 int y = ry0 + i * rh;
+                 m_rect(bx + 16 * k, y + 3 * k, bw - 32 * k, rh - 6 * k, i == sel ? 0xFFD21C : 0x303030);
+                 m_ctext(bx + bw / 2, y + (rh - 32 * k) / 2 + k, 2 * k, i == sel ? 0x101010 : 0xF0F0F0, t);

@@ -1,0 +1,146 @@
+diff --git a/src/video_core/host_shaders/CMakeLists.txt b/src/video_core/host_shaders/CMakeLists.txt
+--- a/src/video_core/host_shaders/CMakeLists.txt
++++ b/src/video_core/host_shaders/CMakeLists.txt
+@@ -10,6 +10,7 @@
+     format_reinterpreter/vulkan_d24s8_to_rgba8.comp
+     format_reinterpreter/vulkan_d24s8_to_rgba8_ms.comp
+     format_reinterpreter/vulkan_relayout.comp
++    texture_filtering/box_downscale_rgba8.frag
+     texture_filtering/bicubic.frag
+     texture_filtering/refine.frag
+     texture_filtering/scale_force.frag
+diff --git a/src/video_core/host_shaders/texture_filtering/box_downscale_rgba8.frag b/src/video_core/host_shaders/texture_filtering/box_downscale_rgba8.frag
+--- /dev/null
++++ b/src/video_core/host_shaders/texture_filtering/box_downscale_rgba8.frag
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: GPL-2.0-or-later
++
++//? #version 430 core
++
++precision highp float;
++precision highp int;
++
++layout(binding = 0) uniform highp sampler2D source;
++layout(location = 2) uniform ivec4 source_rect; // lower corner and host extent
++layout(location = 3) uniform ivec4 destination_rect; // lower corner and guest output extent
++layout(location = 4) uniform int source_level;
++layout(location = 5) uniform int flip_y;
++layout(location = 0) out vec4 color;
++
++void main() {
++    ivec2 dst = ivec2(gl_FragCoord.xy) - destination_rect.xy;
++    if (flip_y != 0) {
++        dst.y = destination_rect.w - 1 - dst.y;
++    }
++
++    // Pick the centre sample of each of the four guest texels, even at fractional scale.
++    ivec2 divisor = destination_rect.zw * 4;
++    ivec2 first = source_rect.xy + ((4 * dst + 1) * source_rect.zw) / divisor;
++    ivec2 last = source_rect.xy + ((4 * dst + 3) * source_rect.zw) / divisor;
++    vec4 sum = round(texelFetch(source, first, source_level) * 255.0)
++             + round(texelFetch(source, ivec2(last.x, first.y), source_level) * 255.0)
++             + round(texelFetch(source, ivec2(first.x, last.y), source_level) * 255.0)
++             + round(texelFetch(source, last, source_level) * 255.0);
++    color = floor(sum * 0.25) / 255.0;
++}
+diff --git a/src/video_core/renderer_opengl/gl_blit_helper.h b/src/video_core/renderer_opengl/gl_blit_helper.h
+--- a/src/video_core/renderer_opengl/gl_blit_helper.h
++++ b/src/video_core/renderer_opengl/gl_blit_helper.h
+@@ -27,6 +27,8 @@
+ 
+     bool Filter(Surface& surface, const VideoCore::TextureBlit& blit);
+ 
++    bool DownscaleRGBA8(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
++
+     bool ConvertDS24S8ToRGBA8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+ 
+     bool ConvertRGBA4ToRGB5A1(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+@@ -54,6 +56,8 @@
+     OGLSampler linear_sampler;
+     OGLSampler nearest_sampler;
+ 
++    OGLProgram box_downscale_program;
++    bool box_downscale_linked{};
+     OGLProgram bicubic_program;
+     OGLProgram scale_force_program;
+     OGLProgram xbrz_program;
+diff --git a/src/video_core/renderer_opengl/gl_blit_helper.cpp b/src/video_core/renderer_opengl/gl_blit_helper.cpp
+--- a/src/video_core/renderer_opengl/gl_blit_helper.cpp
++++ b/src/video_core/renderer_opengl/gl_blit_helper.cpp
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <algorithm>
+ #include <cstdlib>
+ #include <dlfcn.h>
+ #include <string_view>
+@@ -19,6 +20,7 @@
+ #include "video_core/host_shaders/format_reinterpreter/rgba4_to_rgb5a1_ms_frag.h"
+ #include "video_core/host_shaders/full_screen_triangle_vert.h"
+ #include "video_core/host_shaders/texture_filtering/bicubic_frag.h"
++#include "video_core/host_shaders/texture_filtering/box_downscale_rgba8_frag.h"
+ #include "video_core/host_shaders/texture_filtering/mmpx_frag.h"
+ #include "video_core/host_shaders/texture_filtering/refine_frag.h"
+ #include "video_core/host_shaders/texture_filtering/scale_force_frag.h"
+@@ -122,6 +124,42 @@
+ 
+ BlitHelper::~BlitHelper() = default;
+ 
++bool BlitHelper::DownscaleRGBA8(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit) {
++    const auto& guest = *blit.native_src_rect;
++    const auto& src = blit.src_rect;
++    const auto& dst = blit.dst_rect;
++    if (guest.GetWidth() != 2 * dst.GetWidth() || guest.GetHeight() != 2 * dst.GetHeight() ||
++        dst.right <= dst.left || dst.top <= dst.bottom || src.right <= src.left ||
++        src.top == src.bottom) {
++        return false;
++    }
++
++    if (!box_downscale_program.handle) {
++        box_downscale_program.SetDebugName("BoxDownscaleRGBA8");
++        box_downscale_program.Create(HostShaders::FULL_SCREEN_TRIANGLE_VERT,
++                                     HostShaders::BOX_DOWNSCALE_RGBA8_FRAG);
++        GLint linked{};
++        glGetProgramiv(box_downscale_program.handle, GL_LINK_STATUS, &linked);
++        box_downscale_linked = linked == GL_TRUE;
++    }
++    if (!box_downscale_linked) {
++        return false;
++    }
++
++    const auto previous = OpenGLState::GetCurState();
++    state.texture_units[0].texture_2d = source.Handle();
++    state.texture_units[0].target = GL_TEXTURE_2D;
++    const GLuint program = box_downscale_program.handle;
++    glProgramUniform4i(program, 2, src.left, std::min(src.top, src.bottom), src.GetWidth(),
++                       src.GetHeight());
++    glProgramUniform4i(program, 3, dst.left, dst.bottom, dst.GetWidth(), dst.GetHeight());
++    glProgramUniform1i(program, 4, blit.src_level);
++    glProgramUniform1i(program, 5, src.top < src.bottom);
++    Draw(box_downscale_program, dest.Handle(), draw_fbo.handle, blit.dst_level, dst);
++    previous.Apply();
++    return true;
++}
++
+ bool BlitHelper::ConvertDS24S8ToRGBA8(Surface& source, Surface& dest,
+                                       const VideoCore::TextureCopy& copy) {
+     OpenGLState prev_state = OpenGLState::GetCurState();
+diff --git a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+@@ -332,6 +332,14 @@
+     const DebugScope scope(*this, Common::Vec4f{}, "TextureRuntime::BlitTextures");
+     PassStats::Note(PassStats::Pass::Blit, blit.dst_rect.GetArea());
+ 
++    // Match the PICA box filter in one draw directly from the scaled source.
++    if (blit.native_src_rect && driver.IsOpenGLES() && source.pixel_format == PixelFormat::RGBA8 &&
++        dest.pixel_format == PixelFormat::RGBA8 && source.texture_type == TextureType::Texture2D &&
++        dest.texture_type == TextureType::Texture2D && source.sample_count == 1 &&
++        !dest.IsCustom() && dest.sample_count == 1 && blit_helper.DownscaleRGBA8(source, dest, blit)) {
++        return true;
++    }
++
+     // Must resolve images first
+     // Todo(wunk): Add a "dirty" flag for msaa resolves to avoid redundant image resolves
+     if (source.sample_count > 1) {

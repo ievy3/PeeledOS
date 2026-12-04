@@ -1,5 +1,9 @@
 # Build the RG DS Plus graphics stack and installer
 
+## Peel r12
+
+For the verified rendering corrections and the English/Korean pause-menu fix, see [Peel r12](r12.md). Build this version with `build-r12.py`.
+
 ## Mesa 26.3.1
 
 Start with a clean source tree at the Mesa `mesa-26.3.1` tag. Put the native Mesa tools `mesa_clc`, `vtn_bindgen2` and `panfrost_compile` from that release on `PATH`. The native Meson build uses LLVM and the following options.
