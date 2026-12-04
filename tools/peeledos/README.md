@@ -35,7 +35,7 @@ Build the `banana-ui` binary for ARM64 from this checkout. When starting from th
 
 Stage Peel's patched Mesa from the previous firmware using the EGL, GLES and GBM versioned libraries and symlinks, `libgallium-26.3.1.so`, and `gbm/dri_gbm.so`. The packager puts this stack in `/usr/lib/peel/mesa`, which the Peel launcher selects. Other apps use the base operating system's graphics stack.
 
-Prepare a runtime directory containing `peel`, `azahar_libretro.so` and `LICENSE.txt`. Reuse the verified v7.6 frontend and rt11 core, along with `core/LICENSE.txt` from `Peel-rt11-local-source.tar.gz`. The release core's SHA-256 is `a60ae94043517817965f22e1281545d00223efec4b8b91f543ad14f2ccdaa645`. To rebuild it, configure CMake from the archived `core/` using `rt11-build-command.json` and the archived `aarch64.cmake`. Build the `azahar_libretro` target with Ninja.
+Prepare a runtime directory containing the verified r12 `peel`, `azahar_libretro.so` and `core/LICENSE.txt` renamed to `LICENSE.txt`. The exact release binary hashes are in [r12.json](r12.json). To rebuild, unpack `Peel-r12-source.tar.gz` and follow its English `BUILD.md`; it includes the complete patched core, frontend, dedicated Mesa source, build settings and licenses. The packager verifies both r12 runtime hashes before creating the firmware.
 
 Peel defaults to `AZAHAR_GL_COPY_TILES=1`, `AZAHAR_GL_HOST_DEPTH=1` and `PEEL_GLES_SEPARABLE_SHADERS=0`. To test the optional shader mode, set `PEEL_GLES_SEPARABLE_SHADERS=1` in the environment when invoking `/usr/libexec/banana/run-peel`. It can shorten first-use shader preparation and slow down repeated gameplay in some scenes.
 
@@ -45,7 +45,7 @@ zram_update=/path/to/banana-rgds-plus-0.5.3.6-peeled.v7.6.update.tar
 sudo bash tools/peeledos/package-rgds-plus.sh \
   /path/to/rgds-plus-base-card.img.gz "$base_update" "$zram_update" \
   mesa-output/stage /path/to/peel-runtime /path/to/arm64/banana-ui \
-  output/rgds-plus/peeledos-v7.7
+  output/rgds-plus/peeledos-v7.8
 ```
 
 The packager writes the card image, update archive and the SHA-256 manifests, including `SHA256SUMS-rgds-plus.txt` for OTA discovery.

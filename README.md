@@ -14,7 +14,9 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 ## What's new
 
-PeeledOS v7.7 updates the BananaOS base to 0.6.0.1 and brings in its App Store, including support for apps that use their own installer. The current v7.7 files also enable LZ4 zram swap by default. Open **Store**, refresh the catalog and select an app such as Banana Kana. Peel still uses rt11 for 3DS ROMs.
+PeeledOS v7.8 includes **Peel r12** with texture-downscale and bloom alignment corrections. Peel's pause menu now follows **Settings → System → Language**, independently of the emulated 3DS language. English and Korean are supported; other UI languages fall back to English. See the [r12 changes and device checks](tools/peeledos/r12.md).
+
+The BananaOS 0.6.0.1 base, App Store, LZ4 zram and dedicated Peel Mesa driver remain as in v7.7. This release focuses on rendering correctness and menu language; it does not claim a general FPS increase.
 
 [All releases](https://github.com/ievy3/PeeledOS/releases) · [Earlier v7 builds](https://github.com/ievy3/PeeledOS/blob/v7.5/README.md#whats-new)
 
@@ -22,10 +24,10 @@ PeeledOS v7.7 updates the BananaOS base to 0.6.0.1 and brings in its App Store, 
 
 | Starting point | Download |
 | --- | --- |
-| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v7.7/PeeledOS-v7.7-rgds-plus.img.gz) |
-| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v7.7/banana-rgds-plus-0.6.0.1-peeled.v7.7.update.tar) |
+| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v7.8/PeeledOS-v7.8-rgds-plus.img.gz) |
+| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v7.8/banana-rgds-plus-0.6.0.1-peeled.v7.8.update.tar) |
 
-Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v7.7/SHA256SUMS).
+Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v7.8/SHA256SUMS).
 
 ### New card
 
@@ -39,13 +41,13 @@ Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/rele
 2. Open **Settings → System → Updates** and select the package.
 3. Restart into the new system slot when prompted. The previous slot stays available under **Settings → System → Previous version**.
 
-On PeeledOS v7.3 or later, you can also use **Check for updates**. Enable **Test versions** to see prereleases. If you already installed the earlier v7.7 build, apply the replacement v7.7 archive manually.
+On PeeledOS v7.3 or later, you can also use **Check for updates**. Enable **Test versions** to see prereleases.
 
 ## Play 3DS games with Peel
 
 <img src="docs/img/peeledos/peel-3ds.png" width="128" alt="Pixel art of a blue New Nintendo 3DS LL with Peel on its top screen">
 
-Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the rt11 core and displays the game across both screens. For games rebuilt with the Pocket Native PC kit, copy the kit's "Pocket Native" folder into `roms/3ds/` and select the same shelf.
+Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the r12 core and displays the game across both screens. For games rebuilt with the Pocket Native PC kit, copy the kit's "Pocket Native" folder into `roms/3ds/` and select the same shelf.
 
 Under **Settings → Nintendo DS / 3DS → Nintendo 3DS**, you can set the internal 3D resolution and emulated console language and look up Peel's hotkeys. Changes apply the next time you launch a game.
 
@@ -68,7 +70,7 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
-See the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7) for firmware and Store verification. The original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
+See the [v7.8 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.8) for firmware validation and [r12 device checks](tools/peeledos/r12.md) for rendering and menu results. The inherited Store checks are in the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7); the original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
 
 When reporting an issue, include the firmware version, the steps to reproduce it and any relevant files from `banana/logs/`.
 

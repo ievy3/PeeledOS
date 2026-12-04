@@ -14,6 +14,19 @@ kernel_archive=$(realpath -e "$3")
 mesa_lib=$(realpath -e "$4/usr/lib")
 peel_runtime=$(realpath -e "$5")
 menu_binary=$(realpath -e "$6")
+python3 - "$repo/tools/peeledos/r12.json" "$peel_runtime" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+manifest = json.loads(Path(sys.argv[1]).read_text())
+runtime = Path(sys.argv[2])
+for filename, key in (("peel", "frontend_sha256"), ("azahar_libretro.so", "core_sha256")):
+    actual = hashlib.sha256((runtime / filename).read_bytes()).hexdigest()
+    if actual != manifest[key]:
+        raise SystemExit(f"r12 runtime mismatch: {filename}: {actual}")
+PY
 mkdir -p "$7"
 output=$(realpath -e "$7")
 work=$(mktemp -d)
@@ -93,6 +106,7 @@ install -m 0755 "$peel_runtime/peel" "$root/usr/lib/peel/peel"
 install -m 0644 "$peel_runtime/azahar_libretro.so" "$root/usr/lib/peel/azahar_libretro.so"
 install -m 0644 "$peel_runtime/LICENSE.txt" "$root/usr/share/licenses/peel/Azahar.txt"
 install -m 0644 "$repo/tools/peeledos/peel-core-options.cfg" "$root/usr/lib/peel/core-options.cfg"
+install -m 0644 "$repo/tools/peeledos/r12.json" "$root/usr/lib/peel/r12.json"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/run-peel" "$root/usr/libexec/banana/run-peel"
 mkdir "$work/$package"
 slot="$work/$package"
