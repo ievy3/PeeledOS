@@ -22,7 +22,7 @@ ux_lt() { awk -v a="$1" -v b="$2" 'BEGIN { exit !(a < b) }'; }
 # the home row has two ends (Pixel): on the first system nothing is drawn left of it (the track alone); on the last,
 # nothing right of it; left on the first still goes to the last
 ux_run row "home 0; wait 2400; shot ux-row-first; press left; wait 2400; shot ux-row-last"
-ux_check row "press left: used, view 0 sys 7"     # (six systems, Bshare and Files: Ports with PortMaster alone is off the row)
+ux_check row "press left: used, view 0 sys 8"     # (the fixture shelves, including 3DS, Bshare and Files)
 ux_lt "$(ux_std "$OUT/$size-ux-row-first-bot.png" 210 80 30 200)" 0.08 || { echo "FAIL $size: something drawn left of the first system"; fail=1; }
 ux_lt "$(ux_std "$OUT/$size-ux-row-last-bot.png" 210 80 400 200)" 0.08 || { echo "FAIL $size: something drawn right of the last system"; fail=1; }
 # the plate's START on its accent, the dark band below it (#128: the band cut through the letters): the plate under
@@ -211,14 +211,14 @@ NPFX=$OUT/ux-noports-fixture-$size
 rm -rf "$NPFX"; "$HERE/tests/fixture.sh" "$NPFX" >/dev/null
 UXFX_SAVE=$UXFX; UXFX=$NPFX
 ux_run noports "home 0; wait 2400; shot ux-noports; press left"
-ux_check noports "press left: used, view 0 sys 7"
+ux_check noports "press left: used, view 0 sys 8"
 echo "shelf.ports = show" >> "$NPFX/data/settings.conf"
 ux_run noports-show "home 0; press left; press left; press left; press left; press a; wait 2400; shot ux-noports-show"
-ux_check noports-show "press left: used, view 0 sys 8"
-ux_check noports-show "press a: used, view 1 sys 5"
+ux_check noports-show "press left: used, view 0 sys 9"
+ux_check noports-show "press a: used, view 1 sys 6"
 ln -s nowhere "$NPFX/roms/ports"
 ux_run noports-link "home 0; press left; press left; press left; press left; press a; wait 2400; shot ux-noports-link"
-ux_check noports-link "press a: used, view 1 sys 5"
+ux_check noports-link "press a: used, view 1 sys 6"
 UXFX=$UXFX_SAVE
 
 # the home row: a system with nothing to start is left off, Ports with PortMaster's own entry alone is on it (PortMaster
