@@ -25,9 +25,13 @@ bash tools/peeledos/build-mesa.sh /path/to/mesa /path/to/aarch64.ini mesa-output
 
 The packager takes an RG DS Plus card image and update package as the base, a zram-enabled RG DS Plus update package as the source of the kernel and its matching modules, and the Mesa staging directory. Alternatively, run `make rgds-plus` to build a base card and update archive from this checkout. In that case pass the generated update archive for both the base and the kernel inputs. Run the packager as root to preserve SquashFS owners and permissions.
 
-Prepare a Peel runtime directory containing the AArch64 `peel` executable, `azahar_libretro.so` and `LICENSE.txt`. For v7.5, use `payload/peel`, `payload/rt10.so` (as `azahar_libretro.so`) and `licenses/Azahar-GPL.txt` (as `LICENSE.txt`) from the verified Peel `rt10-pre.1` runtime, or build the core from the corresponding release source with `ENABLE_BUILTIN_KEYBLOB=OFF`. The SHA-256 of the release core is `91acc9ba10a29a84034a6a5281e76673eebad3457e0deaada374cbeb1e9152af`.
+Prepare a Peel runtime directory containing the AArch64 `peel` executable, `azahar_libretro.so` and `LICENSE.txt`. For v7.6, use the frontend from v7.5, the verified rt11 core and `core/LICENSE.txt` from `Peel-rt11-local-source.tar.gz`. The SHA-256 of the release core is `a60ae94043517817965f22e1281545d00223efec4b8b91f543ad14f2ccdaa645`. The release attaches the corresponding source, seven-file patch and build flags. Built-in key blobs are disabled and the existing shader cache version pin is retained.
 
-Use a base package without a built-in `[3ds]` entry. For v7.5, use a base with the updated BananaDS, BananaFront and SuperDrastic from this checkout together with the RG DS Plus kernel built with the AW88166 speaker patch and the zram fragment. For Mesa, use the matching sources and build script from `Peel-rt10-pre.1-source.tar.gz`. To stage the exact runtime binaries from `payload/lib/`, put `libEGL.so.1`, `libGLESv2.so.2` and `libgbm.so.1` at their respective versioned targets in the Mesa stage. Preserve the `.so` and SONAME symlink chains, and copy `libgallium-26.3.1.so` and `gbm/dri_gbm.so` directly. The OS launcher recognizes the existing `/data/peel` and legacy `/data/3ds-dev` paths.
+To rebuild rt11, configure CMake with `core/` as the source directory and the cache settings in `rt11-build-command.json`. Point `CMAKE_TOOLCHAIN_FILE` to `aarch64.cmake` from the unpacked archive. Build the `azahar_libretro` target with Ninja.
+
+Use a base package without a built-in `[3ds]` entry. v7.6 uses the same kernel, DS emulators and Mesa 26.3.1 Panfrost runtime as v7.5. The Mesa source and build script are in `Peel-rt11-local-source.tar.gz`. To stage the runtime from the previous root filesystem, copy the EGL, GLES and GBM libraries from `/usr/lib` with their versioned files and symlinks, along with `libgallium-26.3.1.so` and `gbm/dri_gbm.so`. The OS launcher recognizes the existing `/data/peel` and legacy `/data/3ds-dev` paths.
+
+Peel defaults to `AZAHAR_GL_COPY_TILES=1`, `AZAHAR_GL_HOST_DEPTH=1` and `PEEL_GLES_SEPARABLE_SHADERS=0`. To test the optional shader mode, set `PEEL_GLES_SEPARABLE_SHADERS=1` in the environment when invoking `/usr/libexec/banana/run-peel`. It can shorten first-use shader preparation and slow down repeated gameplay in some scenes.
 
 ```sh
 make rgds-plus
@@ -36,7 +40,7 @@ base_update="$board_output/images/banana-rgds-plus-$(cat VERSION).update.tar"
 sudo bash tools/peeledos/package-rgds-plus.sh \
   "$board_output/images/banana-rgds-plus.img.gz" \
   "$base_update" "$base_update" mesa-output/stage /path/to/peel-runtime \
-  "$board_output/target/usr/bin/banana-ui" "$board_output/peeledos-v7.5"
+  "$board_output/target/usr/bin/banana-ui" "$board_output/peeledos-v7.6"
 ```
 
 The packager modifies a temporary copy of the card image. It writes the new image, update archive, SHA-256 manifest and the board-specific `SHA256SUMS-rgds-plus.txt` required for GitHub updates.

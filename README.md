@@ -14,7 +14,7 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 ## What's new
 
-[v7.5 prerelease](https://github.com/ievy3/PeeledOS/releases/tag/v7.5) fixes speaker startup and SuperDrastic touch after a screen swap. It also adds Korean game titles to pause menus and groups DS and 3DS settings under one tile.
+[v7.6 prerelease](https://github.com/ievy3/PeeledOS/releases/tag/v7.6) updates Peel to the rt11 core. It uses GPU tile copies to avoid some texture transfers through main memory and offers an opt-in shader mode for first-visit stalls.
 
 [All releases](https://github.com/ievy3/PeeledOS/releases) · [Earlier v7 builds](https://github.com/ievy3/PeeledOS/blob/v7.5/README.md#whats-new)
 
@@ -22,10 +22,10 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 | Starting point | Download |
 | --- | --- |
-| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v7.5/PeeledOS-v7.5-rgds-plus.img.gz) |
-| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v7.5/banana-rgds-plus-0.5.3.6-peeled.v7.5.update.tar) |
+| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v7.6/PeeledOS-v7.6-rgds-plus.img.gz) |
+| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v7.6/banana-rgds-plus-0.5.3.6-peeled.v7.6.update.tar) |
 
-Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v7.5/SHA256SUMS).
+Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v7.6/SHA256SUMS).
 
 ### New card
 
@@ -45,7 +45,7 @@ On PeeledOS v7.3 or later, you can also use **Check for updates**. Enable **Test
 
 <img src="docs/img/peeledos/peel-3ds.png" width="128" alt="Pixel art of a blue New Nintendo 3DS LL with Peel on its top screen">
 
-Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the rt10 core and displays the game across both screens.
+Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the rt11 core and displays the game across both screens.
 
 Under **Settings → Nintendo DS / 3DS → Nintendo 3DS**, you can set the internal 3D resolution and emulated console language and look up Peel's hotkeys. Changes apply the next time you launch a game.
 
@@ -68,7 +68,7 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
-QEMU verified first boot, update and rollback with test saves and settings intact. The speaker fix and gameplay in the current release still need an RG DS Plus test.
+The rt11 core was tested on an RG DS Plus running BananaOS. See the [release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6) for the measured scenes and firmware verification.
 
 When reporting an issue, include the firmware version, the steps to reproduce it and any relevant files from `banana/logs/`.
 
