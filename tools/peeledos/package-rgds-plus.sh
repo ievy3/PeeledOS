@@ -51,6 +51,7 @@ install -m 0755 "$repo/system/rootfs/etc/init.d/rcS" "$root/etc/init.d/rcS"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/zram" "$root/usr/libexec/banana/zram"
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/update" "$root/usr/libexec/banana/update"
 install -m 0755 "$menu_binary" "$root/usr/bin/banana-ui"
+install -D -m 0644 "$repo/system/rootfs/usr/share/licenses/banana-ui/Zstandard.txt" "$root/usr/share/licenses/banana-ui/Zstandard.txt"
 install -D -m 0644 "$repo/ui/assets/lang/ko.tsv" "$root/usr/share/banana/lang/ko.tsv"
 credits="$root/etc/banana/credits.txt"
 {

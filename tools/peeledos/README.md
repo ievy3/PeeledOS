@@ -38,3 +38,5 @@ sudo bash tools/peeledos/package-rgds-plus.sh \
 ```
 
 The packager modifies a temporary copy of the card image. It writes the new image, update archive, SHA-256 manifest and the board-specific `SHA256SUMS-rgds-plus.txt` required for GitHub updates.
+
+For a menu build with compressed 3DS icon support, use the Buildroot base from the same checkout. When packaging against an older base without shared libzstd, build `banana-ui` with `ZSTD_LIBS=/path/to/arm64/libzstd.a` to link the target library into the menu.

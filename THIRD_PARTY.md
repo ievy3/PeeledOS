@@ -21,6 +21,7 @@ Banana's own code (ui/src, system/, buildroot/package, tools/) is under the MIT 
 | ROCKNIX joypad driver | buildroot/board/rgds/kernel/rocknix-* | [hackbar/rocknix-joypad](https://github.com/hackbar/rocknix-joypad) | GPL-2.0-or-later |
 | RK3568 TF-A (BL31) | buildroot/board/rgds/rkbin | [rockchip-linux/rkbin](https://github.com/rockchip-linux/rkbin) | Rockchip's binary license (rkbin/LICENSE) |
 | Nintendo DS cheat files (Action Replay codes, for BananaDS) | buildroot/package/libretro-cheats-nds (tarball) | [libretro/libretro-database](https://github.com/libretro/libretro-database) cht/Nintendo - Nintendo DS at 12c21cf | CC BY-SA 4.0 |
+| Zstandard (reads compressed 3DS icons in banana-ui) | Buildroot `zstd` package | [Zstandard](https://github.com/facebook/zstd) | BSD-3-Clause or GPL-2.0 |
 
 Bshare (`ui/src/bshare.cpp`, `ui/src/settings_bshare.cpp`) is Banana's own code: it speaks the open protocol of
 [LocalSend](https://localsend.org), the free and open-source app by Tien Do Nam and its contributors, as documented in

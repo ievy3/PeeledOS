@@ -1,4 +1,5 @@
 #include "library.h"
+#include "rom3ds_icon.h"
 #include "theme.h"
 #include <algorithm>
 #include <cerrno>
@@ -35,6 +36,12 @@ namespace banana
 	{
 		struct stat st;
 		return !p.empty() && stat(p.c_str(), &st) == 0;
+	}
+
+	static bool hasImageBytes(const std::string& path)
+	{
+		struct stat st;
+		return !path.empty() && stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
 	}
 
 	static std::string readLine(const std::string& path)
@@ -158,7 +165,7 @@ namespace banana
 	}
 
 	// ---- setup ------------------------------------------------------------------------------------------------------
-	// A DS game with no box art: its own icon (the banner's 32x32, as the bottom screen's cartridge shows it) drawn up
+	// A game with no artwork can use its own icon. For DS the banner's 32x32 is drawn up
 	// with hard pixel edges to the cover's size on this panel (the cover frame is 214 CSS px wide, 1.6x on the RG DS
 	// Plus's 1024x768), written once to <data>/cache/icons, so the top screen's cover and the home screen's
 	// last-played cartridge show the game instead of the system's console. "" when the ROM has no icon.
@@ -191,10 +198,9 @@ namespace banana
 		return iconNames[rom] = base + tail;
 	}
 
-	static std::string romIconCover(const std::string& dataDir, const std::string& rom)
+	static std::string romIconCover(const std::string& dataDir, const std::string& rom, bool is3ds = false)
 	{
-		static int size = 0;
-		if (!size)
+		static const int dsSize = []
 		{
 			int w = 640;
 			glob_t g;
@@ -204,16 +210,25 @@ namespace banana
 					if (FILE* f = fopen(g.gl_pathv[i], "r")) { int a, b; if (fscanf(f, "%dx%d", &a, &b) == 2 && a > 0) w = a; fclose(f); }
 				globfree(&g);
 			}
-			size = (int)std::lround(214.0 * w / 640);
-		}
+			return (int)std::lround(214.0 * w / 640);
+		}();
+		const int size = is3ds ? 48 : dsSize;
 		std::string name = iconName(rom);
 		if (name.empty()) return "";
 		std::string dir = dataDir + "/cache/icons", out = dir + "/" + name + "." + std::to_string(size) + ".png";
 		struct stat st;
 		if (!stat(out.c_str(), &st)) return st.st_size > 0 ? out : "";
-		// (this icon's picture under the name it had before the path and time were in it: gone)
-		unlink((dir + "/" + rom.substr(rom.find_last_of('/') + 1) + "." + std::to_string(size) + ".png").c_str());
-		rnds::Bitmap ic = rnds::romIcon(rom);
+		if (!is3ds) // remove the DS cache name used before the path and time were included
+			unlink((dir + "/" + rom.substr(rom.find_last_of('/') + 1) + "." + std::to_string(size) + ".png").c_str());
+		rnds::Bitmap ic = is3ds ? read3dsIcon(rom) : rnds::romIcon(rom);
+		if (is3ds && ic.empty())
+		{
+			// Retry on a later scan, without leaving an empty PNG on the card.
+			std::lock_guard<std::mutex> lock(iconNamesLock);
+			auto it = iconNames.find(rom);
+			if (it != iconNames.end() && it->second == name) it->second.clear();
+			return "";
+		}
 		if (mkdir((dataDir + "/cache").c_str(), 0755) && errno != EEXIST) return "";
 		if (mkdir(dir.c_str(), 0755) && errno != EEXIST) return "";
 		if (ic.empty() || ic.alpha || ic.px.size() < (size_t)ic.w * ic.h * 4)
@@ -221,12 +236,23 @@ namespace banana
 			if (FILE* f = fopen(out.c_str(), "w")) fclose(f);	// (an empty file: no icon, asked once)
 			return "";
 		}
-		std::vector<uint8_t> big((size_t)size * size * 4);
-		for (int y = 0; y < size; y++)
-			for (int x = 0; x < size; x++)
-				memcpy(&big[((size_t)y * size + x) * 4], &ic.px[((size_t)(y * ic.h / size) * ic.w + x * ic.w / size) * 4], 4);
-		std::string tmp = out + ".tmp";
-		if (!stbi_write_png(tmp.c_str(), size, size, 4, big.data(), size * 4) || rename(tmp.c_str(), out.c_str())) { unlink(tmp.c_str()); return ""; }
+		if (ic.w != size || ic.h != size)
+		{
+			std::vector<uint8_t> big((size_t)size * size * 4);
+			for (int y = 0; y < size; y++)
+				for (int x = 0; x < size; x++)
+					memcpy(&big[((size_t)y * size + x) * 4], &ic.px[((size_t)(y * ic.h / size) * ic.w + x * ic.w / size) * 4], 4);
+			ic.px = std::move(big);
+		}
+		std::string tmp = out + ".XXXXXX";
+		int fd = mkstemp(tmp.data());
+		if (fd < 0) return "";
+		FILE* file = fdopen(fd, "wb");
+		if (!file) { close(fd); unlink(tmp.c_str()); return ""; }
+		auto write = [](void* stream, void* bytes, int count) { fwrite(bytes, 1, count, static_cast<FILE*>(stream)); };
+		const bool written = stbi_write_png_to_func(write, file, size, size, 4, ic.px.data(), size * 4) && !ferror(file);
+		const bool closed = fclose(file) == 0;
+		if (!written || !closed || rename(tmp.c_str(), out.c_str())) { unlink(tmp.c_str()); return ""; }
 		return out;
 	}
 	static bool isDsRom(const std::string& path, const std::string& system)
@@ -234,6 +260,10 @@ namespace banana
 		std::string ext = path.substr(path.rfind('.') + 1);
 		for (char& c : ext) c = (char)tolower((unsigned char)c);
 		return ext == "nds" || (ext == "zip" && system == "nds");
+	}
+	static bool is3dsExtension(const std::string& ext)
+	{
+		return ext == "3ds" || ext == "cci" || ext == "cxi" || ext == "3dsx" || ext == "zcci";
 	}
 
 	// a system's folder: under the card's roms, or an absolute path (an app shipped with the system, whose one entry
@@ -494,7 +524,7 @@ namespace banana
 	struct MediaIndex
 	{
 		std::map<std::string, std::unordered_map<std::string, std::string>> dirs;	// folder -> lower-case name -> name
-		std::string find(const std::string& sysDir, const char* kind, const std::string& stem)
+		std::string find(const std::string& sysDir, const char* kind, const std::string& stem, bool requireBytes)
 		{
 			std::string d = sysDir + "/media/" + kind;
 			auto it = dirs.find(d);
@@ -512,7 +542,9 @@ namespace banana
 			for (const char* ext : { ".png", ".jpg" })
 			{
 				auto n = it->second.find(lower(stem + ext));
-				if (n != it->second.end()) return d + "/" + n->second;
+				if (n == it->second.end()) continue;
+				std::string path = d + "/" + n->second;
+				if (!requireBytes || hasImageBytes(path)) return path;
 			}
 			return "";
 		}
@@ -671,6 +703,8 @@ namespace banana
 					g.rel = (ri > 0 ? "@sd2/" : "") + rel; g.path = dir + "/" + rel;
 					std::string base = rel.substr(rel.rfind('/') == std::string::npos ? 0 : rel.rfind('/') + 1);
 					std::string stem = base.substr(0, base.rfind('.'));
+					const bool is3ds = is3dsExtension(lower(base.substr(base.rfind('.') + 1)));
+					const auto hasArt = is3ds ? hasImageBytes : exists;
 					if (lower(stem).size() > 3 && lower(stem).compare(stem.size() - 3, 3, ".p8") == 0) stem.resize(stem.size() - 3);	// a .p8.png cart
 					g.title = cleanTitle(stem);
 					auto it = gl.find(rel);
@@ -682,19 +716,19 @@ namespace banana
 						g.genre = trim(cut == std::string::npos ? genre : genre.substr(0, cut));
 						const std::string& d = it->second.date;
 						if (d.size() >= 4 && d.compare(0, 4, "0000") && std::all_of(d.begin(), d.begin() + 4, ::isdigit)) g.year = d.substr(0, 4);
-						g.box = exists(it->second.thumb) ? it->second.thumb : (exists(it->second.image) ? it->second.image : "");
-						if (exists(it->second.cart)) g.cart = it->second.cart;
-						if (exists(it->second.boxback)) g.label = it->second.boxback;
+						g.box = hasArt(it->second.thumb) ? it->second.thumb : (hasArt(it->second.image) ? it->second.image : "");
+						if (hasArt(it->second.cart)) g.cart = it->second.cart;
+						if (hasArt(it->second.boxback)) g.label = it->second.boxback;
 					}
 					if (matched.count(def.id + "/" + stem))
 					{
-						std::string b = media.find(dir, "box", stem), l = media.find(dir, "label", stem);
+						std::string b = media.find(dir, "box", stem, is3ds), l = media.find(dir, "label", stem, is3ds);
 						if (!b.empty()) g.box = b;
 						if (!l.empty()) g.label = l;
 					}
-					if (g.box.empty()) g.box = media.find(dir, "box", stem);
-					if (g.cart.empty()) g.cart = media.find(dir, "cart", stem);
-					if (g.label.empty()) g.label = media.find(dir, "label", stem);
+					if (g.box.empty()) g.box = media.find(dir, "box", stem, is3ds);
+					if (g.cart.empty()) g.cart = media.find(dir, "cart", stem, is3ds);
+					if (g.label.empty()) g.label = media.find(dir, "label", stem, is3ds);
 					std::string key = def.id + "/" + g.rel;
 					if (it != gl.end()) g.sort = it->second.sortname;
 					g.scraped = g.title;
@@ -956,8 +990,9 @@ namespace banana
 			r.resumeEyebrow = g.last > 0 ? "Last played" : "Not played yet";
 			r.resumeTitle = g.title;
 			r.resumeBox = g.box; r.resumeCart = g.cart; r.resumeLabel = g.label;
-			if (g.box.empty() && g.cart.empty() && g.label.empty() && isDsRom(g.path, s.def.id))
-				r.resumeLabel = romIconCover(dataDir, g.path);	// the game's own icon on the chip's cartridge
+			const bool is3ds = is3dsExtension(lower(g.path.substr(g.path.rfind('.') + 1)));
+			if (g.box.empty() && g.cart.empty() && g.label.empty() && (is3ds || isDsRom(g.path, s.def.id)))
+				r.resumeLabel = romIconCover(dataDir, g.path, is3ds);	// the game's own icon on the chip's cartridge
 			else if (dsCartIcons && isDsRom(g.path, s.def.id))
 			{
 				// DS cartridges: Game icon, as the reel has it (#107): over the label art and the card's scan, the box
@@ -985,8 +1020,10 @@ namespace banana
 		r.last = relDay(g.last);
 		r.time = fmtTime(g.seconds);
 		r.box = g.box; r.cart = g.cart; r.label = g.label;
-		if (r.box.empty() && isDsRom(g.path, systemOf(i).id)) r.box = romIconCover(dataDir, g.path);	// its own icon
 		std::string ext = lower(g.path.substr(g.path.rfind('.') + 1));
+		if (r.box.empty() && isDsRom(g.path, systemOf(i).id)) r.box = romIconCover(dataDir, g.path);	// its own icon
+		if (is3dsExtension(ext) && r.box.empty() && r.cart.empty() && r.label.empty())
+			r.box = romIconCover(dataDir, g.path, true);
 		// the DS ROM's own icon on the cartridge: when there is no art (from inside a .zip too), or on every one when the
 		// owner picked the icons (DS cartridges: Game icon)
 		if (ext == "nds" || (ext == "zip" && systemOf(i).id == "nds"))
