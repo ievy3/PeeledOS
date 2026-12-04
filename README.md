@@ -14,7 +14,7 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 ## What's new
 
-PeeledOS v7.7 updates the BananaOS base to 0.6.0.1 and brings in its App Store, including support for apps that use their own installer. Open **Store**, refresh the catalog and select an app such as Banana Kana. Peel still uses rt11 for 3DS ROMs.
+PeeledOS v7.7 updates the BananaOS base to 0.6.0.1 and brings in its App Store, including support for apps that use their own installer. The current v7.7 files also enable LZ4 zram swap by default. Open **Store**, refresh the catalog and select an app such as Banana Kana. Peel still uses rt11 for 3DS ROMs.
 
 [All releases](https://github.com/ievy3/PeeledOS/releases) · [Earlier v7 builds](https://github.com/ievy3/PeeledOS/blob/v7.5/README.md#whats-new)
 
@@ -39,7 +39,7 @@ Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/rele
 2. Open **Settings → System → Updates** and select the package.
 3. Restart into the new system slot when prompted. The previous slot stays available under **Settings → System → Previous version**.
 
-On PeeledOS v7.3 or later, you can also use **Check for updates**. Enable **Test versions** to see prereleases.
+On PeeledOS v7.3 or later, you can also use **Check for updates**. Enable **Test versions** to see prereleases. If you already installed the earlier v7.7 build, apply the replacement v7.7 archive manually.
 
 ## Play 3DS games with Peel
 

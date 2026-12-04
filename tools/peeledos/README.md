@@ -23,9 +23,9 @@ bash tools/peeledos/build-mesa.sh /path/to/mesa /path/to/aarch64.ini mesa-output
 
 ## RG DS Plus image and update archive
 
-Use the [BananaOS 0.6.0.1 RG DS Plus update](https://github.com/JorreFog/BananaLinux/releases/tag/v0.6.0.1) as the system base and the kernel source package input. Check it against BananaOS's published RG DS Plus SHA-256 file before packaging. For the card layout and bootloader, use a fresh RG DS Plus PeeledOS card image. The packager prepares a temporary copy and never writes to the supplied image.
+Use the [BananaOS 0.6.0.1 RG DS Plus update](https://github.com/JorreFog/BananaLinux/releases/tag/v0.6.0.1) as the system base and the [PeeledOS v7.6 RG DS Plus update](https://github.com/ievy3/PeeledOS/releases/tag/v7.6) for the zram-enabled kernel, device tree and matching modules. Verify both archives against their published SHA-256 manifests. For the card layout and bootloader, supply a fresh RG DS Plus PeeledOS card image. The packager prepares a temporary copy of that image.
 
-The current firmware uses BananaOS's kernel, kernel modules and system Mesa. This keeps the graphics driver and Store app requirements aligned with the upstream release. That kernel has no zram. To build the fork with zram for local testing, run `make rgds-plus` and use its image and update for those inputs.
+The corresponding source archive includes the effective kernel configuration. The zram launcher uses LZ4 and creates a swap device sized to half of RAM. It reads any existing overrides from `banana/zram.conf` on the data partition. System Mesa comes from the BananaOS 0.6.0.1 base.
 
 Build the `banana-ui` binary for ARM64 from this checkout. When starting from the upstream update, link libzstd statically via `ZSTD_LIBS=/path/to/arm64/libzstd.a`. A current Buildroot build of the fork already provides libzstd.
 
@@ -37,8 +37,9 @@ Peel defaults to `AZAHAR_GL_COPY_TILES=1`, `AZAHAR_GL_HOST_DEPTH=1` and `PEEL_GL
 
 ```sh
 base_update=/path/to/banana-rgds-plus-0.6.0.1.update.tar
+zram_update=/path/to/banana-rgds-plus-0.5.3.6-peeled.v7.6.update.tar
 sudo bash tools/peeledos/package-rgds-plus.sh \
-  /path/to/rgds-plus-base-card.img.gz "$base_update" "$base_update" \
+  /path/to/rgds-plus-base-card.img.gz "$base_update" "$zram_update" \
   mesa-output/stage /path/to/peel-runtime /path/to/arm64/banana-ui \
   output/rgds-plus/peeledos-v7.7
 ```
