@@ -1,4 +1,5 @@
 # PeeledOS
+PeeledOS v7.9 bundles **Peel r13** with optional Zest frame generation and SGSR 1 upscaling on RG DS Plus.
 
 Custom firmware for the **Anbernic RG DS Plus**, based on BananaOS 0.6.0.1. PeeledOS brings its own boot animations, a Korean menu option, and the dual-screen **Peel** frontend for Nintendo 3DS games.
 
