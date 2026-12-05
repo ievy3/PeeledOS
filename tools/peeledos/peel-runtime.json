@@ -1,7 +1,7 @@
 {
   "version": "r12-sgsr-zest",
   "base": "r12",
-  "zest_variant": "new",
+  "zest_variant": "original",
   "core_sha256": "bf12c61851ac0e6809983ca2baff2d8afd453c8cb548896e1d9258fb65163ca7",
   "frontend_sha256": {
     "new": "19d867aa55abc41c2dc1cb7f5bf8888bc2d9495a0b1599a77c4df5438fa53351",

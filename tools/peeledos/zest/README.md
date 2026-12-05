@@ -25,41 +25,50 @@ repeats a frame. 60 fps games keep their real frames.
 
 | Directory | Description |
 | --- | --- |
-| `new/` | Default. Three compute passes (`zest-search`, `zest-smooth`, `zest-render`): coarse-to-fine block search with temporal candidates and half-pixel refinement, vector smoothing, per-pixel candidate selection, and a gradual blend fallback for scene cuts and flashes. |
-| `original/` | The first Zest: one `midpoint.comp` pass with a +/-4 px block search; repeats the previous picture when no match is found. |
+| `original/` | **Shipped in PeeledOS v7.9.** One `midpoint.comp` compute pass with a +/-4 px block search per 8x8 tile; repeats the previous picture when no match is found. |
+| `new/` | Experimental, not shipped. Three passes (`zest-search`, `zest-smooth`, `zest-render`): coarse-to-fine search with temporal candidates and half-pixel refinement, vector smoothing, per-pixel candidate selection and a blend fallback for cuts and flashes. Better pictures on PC, but too heavy on the Mali-G52. |
 
-Both share `framegen.h` and `peel-framegen.patch`, so the Peel frontend is the same
-apart from the interpolator. **To switch variants, change one line** in
-`../peel-runtime.json`: `"zest_variant": "new"` to `"zest_variant": "original"`.
-`build-peel.py` compiles the selected variant, and the packager checks the
-frontend hash recorded for that variant in the same file.
+All variants share `framegen.h` and `peel-framegen.patch`; only the directory's
+`framegen.c` and `*.comp` shaders differ. **To switch implementations**, add a
+directory here with `framegen.c` (implementing `framegen.h`), its shaders and
+`test-framegen.c`, record its frontend hash under `frontend_sha256` in
+`../peel-runtime.json`, and change the one line `"zest_variant": "original"` to
+the directory name. `build-peel.py` compiles the selected directory and the
+packager checks the matching frontend hash.
 
-## PC checks
+## Measurements
 
-Holdout test on captured frames (llvmpipe, every other real frame hidden and
-regenerated; 13 scenes from two games, mean of all scenes):
+RG DS Plus, Ultra Moon (a 30 fps game) at 1x, measured with a test frontend that
+contained both variants (same Zest code as the release; not the release binary):
 
-| | PSNR | SSIM | Worst 16x16 tile error |
+| Scene | Off: shown / game fps | original: shown / game fps, GPU per generated frame | new: shown / game fps, GPU |
 | --- | --- | --- | --- |
-| original | 25.88 dB | 0.810 | 51.1 |
-| new | 28.40 dB | 0.871 | 39.6 |
+| Title | 30.0 / 59.9 | 59.6 / 59.7, 12.8-13.0 ms | 45.1-47.5 / 45.2-47.5, 25.5-29.4 ms |
+| Sea cutscene | 25.8 / 59.9 | 51.2-51.4 / 59.7-59.9, 8.3 ms | 31.4-33.6 / 46.0-49.4, 24.7-28.7 ms |
+| Dialogue | 30.0 / 60.0 | 60.0 / 60.0, 8.3 ms | 46.4-47.0 / 46.4-47.0, 25.1 ms |
 
-Luigi's Mansion: Dark Moon scenes (a 60 fps game, so the holdout matches the real
-30 to 60 job): 29.56 dB with the original, 31.23 dB with the new variant.
-The new variant needs more GPU work (about 2.2x the original on llvmpipe; three
-dispatches and about 280 KB of extra GPU memory). Its cost on the RG DS Plus
-Mali-G52 still has to be measured on the device.
+The original keeps full game speed while doubling the shown pictures. The new
+variant's search pass alone took about 21 ms per generated frame and slowed the
+game to 75-80%. In Luigi's Mansion: Dark Moon, which runs well below full speed
+on this handheld at 1x, Zest rarely has a repeated frame to fill; in one scene the
+original lowered game fps from 22.8 to 19.8-21.6.
 
-`make pc-check` (or `make pc-check VARIANT=original`) builds `test-framegen` for
-an EGL/GLES 3.1 context such as Mesa llvmpipe and checks camera pans, null frame
-repeats, bottom-screen isolation and scene-change handling:
+PC holdout test on captured frames (llvmpipe, every other real frame hidden and
+regenerated; 13 scenes from two games): original 25.88 dB PSNR / 0.810 SSIM,
+new 28.40 dB / 0.871. These are picture-quality scores, not handheld speed.
+
+`make pc-check` (default `VARIANT=original`, the shipped one; `VARIANT=new` for the 3-pass one)
+builds `test-framegen` for an EGL/GLES 3.1 context such as Mesa llvmpipe and checks
+camera pans, null frame repeats and bottom-screen isolation:
 
 ```sh
-LIBGL_ALWAYS_SOFTWARE=1 make pc-check CPPFLAGS=-I/path/to/mesa/include
+LIBGL_ALWAYS_SOFTWARE=1 make pc-check VARIANT=original CPPFLAGS=-I/path/to/mesa/include
 ```
 
 ## Known limits
 
-Very fast camera turns or zooms beyond the search range, transparent or rotating
-effects and light changes fall back to a blend and can look soft. A true cut can
-show one blended picture (16 ms). Fast-forward disables generation.
+With the shipped original variant, motion beyond about 4 pixels per frame pair,
+scene cuts and transparent or rotating effects fall back to repeating the
+previous picture, so those moments look like plain 30 fps. Generation adds
+about 8-13 ms of GPU time per generated frame on the Mali-G52 and can lower the
+speed of games that are already GPU-bound. Fast-forward disables generation.

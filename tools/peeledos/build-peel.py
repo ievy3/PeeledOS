@@ -16,8 +16,9 @@ import subprocess
 
 HERE = Path(__file__).resolve().parent
 MANIFEST = json.loads((HERE / "peel-runtime.json").read_text(encoding="utf-8"))
-# The Zest variant compiled into Peel comes from peel-runtime.json: "new" (3-pass
-# search/smooth/render) or "original" (the first Zest). The packager checks the matching hash.
+# The Zest implementation compiled into Peel comes from peel-runtime.json ("zest_variant"): any
+# directory under zest/ with framegen.c and its *.comp shaders, e.g. "original" (shipped in v7.9)
+# or "new" (3-pass, too heavy on Mali-G52). The packager checks the matching frontend hash.
 ZEST_VARIANT = MANIFEST["zest_variant"]
 # The core embeds its configure time. Default SOURCE_DATE_EPOCH to the release core's build date
 # so a rebuild from the same source path reproduces the recorded SHA-256 (see BUILD.md).
@@ -57,7 +58,9 @@ def main():
     parser.add_argument("--gles-include", type=Path,
                         help="directory with GLES3/gl31.h (default: <source>/mesa/include)")
     parser.add_argument("--frontend-only", action="store_true", help="reuse an already verified core")
-    parser.add_argument("--zest", choices=("new", "original"), default=ZEST_VARIANT)
+    variants = sorted(d.name for d in (HERE / "zest").iterdir() if (d / "framegen.c").is_file())
+    parser.add_argument("--zest", choices=variants, default=ZEST_VARIANT,
+                        help="Zest implementation directory under zest/ (default from peel-runtime.json)")
     parser.add_argument("--cc", default="aarch64-linux-gnu-gcc")
     parser.add_argument("--strip", default="aarch64-linux-gnu-strip")
     args = parser.parse_args()
