@@ -1,0 +1,186 @@
+#version 310 es
+// Zest (light) pass 1: motion search. One workgroup = 2x2 tiles of 8x8 px,
+// 16 lanes per tile.
+// Same search as the full version (quarter -> half -> full size, the last
+// pair's vector, small full-size motion, half-pixel step), rebuilt for Mali
+// Bifrost: luminance comes from a prepared pyramid, candidates are spread
+// over the tile's lanes reading one small shared window per level, and each
+// level picks its winner with one shared atomicMin. Few barriers, little
+// shared memory per tile, no single-lane loops.
+// Output: one half-displacement per tile.
+// Convention: midpoint(p) = mix(earlier(p - h), later(p + h)); motion is 2h.
+precision highp float;
+precision highp int;
+layout(local_size_x=64) in;
+layout(binding=4) uniform mediump sampler2D e0;   // earlier luminance 400x240 (red)
+layout(binding=5) uniform mediump sampler2D e1;   // 200x120
+layout(binding=6) uniform mediump sampler2D e2;   // 100x60
+layout(binding=7) uniform mediump sampler2D l0;   // later
+layout(binding=8) uniform mediump sampler2D l1;
+layout(binding=9) uniform mediump sampler2D l2;
+layout(binding=3) uniform highp sampler2D previous;  // final field of the last pair
+layout(binding=0, rgba8) writeonly uniform highp image2D field1;
+uniform int have_previous;
+
+#ifndef ZERO_BONUS
+#define ZERO_BONUS 0.02
+#endif
+#ifndef USE_L1
+#define USE_L1 0            // 1: also search the half-size level (+1 ms on Mali, same PC score)
+#endif
+#ifndef HALF_STEP
+#define HALF_STEP 1         // 0 none, 1 = 4 axis neighbours
+#endif
+
+// Per tile: one window, reused level by level (A = earlier, B = later).
+shared mediump float A[4][196], B[4][196];
+shared uint pick[4][4];
+shared float half_cost[4][5];
+
+uint key(float cost, int index) {    // cost > 0: float bits order like the values
+    return (floatBitsToUint(cost + 1.0) & 0xffffffc0u) | uint(index);
+}
+mediump float L(sampler2D s, ivec2 p) {
+    return texelFetch(s, clamp(p, ivec2(0), textureSize(s, 0) - 1), 0).r;
+}
+vec2 decode(vec4 f) { return (f.xy * 255.0 - 128.0) * 0.25; }
+vec4 encode(vec2 h, float c, float bad) {
+    return vec4(clamp(h * (4.0 / 255.0) + 128.0 / 255.0, 0.0, 1.0), clamp(c * 0.25, 0.0, 1.0), bad);
+}
+// 5x5 / 3x3 offsets with index 0 = no change (so ties prefer it).
+ivec2 ring5(int i) { int j = i == 0 ? 12 : (i == 12 ? 0 : i); return ivec2(j % 5, j / 5) - 2; }
+ivec2 ring3(int i) { int j = i == 0 ? 4 : (i == 4 ? 0 : i); return ivec2(j % 3, j / 3) - 1; }
+vec2 half_off(int i) {
+    return i == 0 ? vec2(0.0) : i == 1 ? vec2(0.5, 0.0) : i == 2 ? vec2(-0.5, 0.0) : i == 3 ? vec2(0.0, 0.5) : vec2(0.0, -0.5);
+}
+
+void main() {
+    int lane = int(gl_LocalInvocationIndex);
+    int t = lane >> 4, l = lane & 15;
+    ivec2 tile = ivec2(gl_WorkGroupID.xy) * 2 + ivec2(t & 1, t >> 1);
+    ivec2 o0 = tile * 8 - 1;
+    if (l < 4) pick[t][l] = 0xffffffffu;
+
+    // ---- Level 2 (100x60): +-2 exhaustive, 4x4 texels around the tile.
+    ivec2 w2 = tile * 2 - 3;
+    for (int i = l; i < 64; i += 16) {
+        ivec2 q = w2 + ivec2(i & 7, i >> 3);
+        A[t][i] = L(e2, q);
+        B[t][i] = L(l2, q);
+    }
+    barrier();
+    for (int c = l; c < 25; c += 16) {
+        ivec2 h = ring5(c);
+        mediump float s = 0.0;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) {
+                ivec2 q = ivec2(x, y) + 2;
+                s += abs(A[t][(q.y - h.y) * 8 + q.x - h.x] - B[t][(q.y + h.y) * 8 + q.x + h.x]);
+            }
+        atomicMin(pick[t][0], key(s + 0.02 * float(abs(h.x) + abs(h.y)), c));
+    }
+    barrier();
+    ivec2 h2 = ring5(int(pick[t][0] & 63u));
+
+#if USE_L1
+    // ---- Level 1 (200x120): +-1 around 2*h2, 4x4 taps 2 apart.
+    ivec2 h1 = h2 * 2, o1 = tile * 4 - 2;
+    for (int i = l; i < 81; i += 16) {
+        ivec2 d = ivec2(i % 9, i / 9) - 1;
+        A[t][i] = L(e1, o1 - h1 + d);
+        B[t][i] = L(l1, o1 + h1 + d);
+    }
+    barrier();
+    if (l < 9) {
+        ivec2 e = ring3(l);
+        mediump float s = 0.0;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) {
+                ivec2 q = ivec2(x, y) * 2 + 1;
+                s += abs(A[t][(q.y - e.y) * 9 + q.x - e.x] - B[t][(q.y + e.y) * 9 + q.x + e.x]);
+            }
+        atomicMin(pick[t][1], key(s, l));
+    }
+    barrier();
+    ivec2 h0 = (h1 + ring3(int(pick[t][1] & 63u))) * 2;
+    const int RC = 1;
+#else
+    ivec2 h0 = h2 * 4;
+    const int RC = 2;
+#endif
+
+    // ---- Level 0 (400x240): taps 4x4, 3 apart, from o0.
+    // Shared window around no motion (|h| <= 2). The coarse candidates
+    // (h0 +- RC) and the last pair's vector read the textures directly.
+    for (int i = l; i < 196; i += 16) {
+        ivec2 q = o0 + ivec2(i % 14, i / 14) - 2;
+        A[t][i] = L(e0, q);
+        B[t][i] = L(l0, q);
+    }
+    barrier();
+    const int NC = (2 * RC + 1) * (2 * RC + 1);
+    const int N0 = 25 + NC + 1;
+    for (int c = l; c < N0; c += 16) {
+        ivec2 h;
+        mediump float s = 0.0;
+        float bias;
+        if (c < 25) {
+            h = ring5(c);
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) {
+                    ivec2 q = ivec2(x, y) * 3 + 2;
+                    s += abs(A[t][(q.y - h.y) * 14 + q.x - h.x] - B[t][(q.y + h.y) * 14 + q.x + h.x]);
+                }
+            bias = c == 0 ? -ZERO_BONUS : 0.004 * float(abs(h.x) + abs(h.y));
+        } else {
+            if (c < 25 + NC) {
+                int k = c - 25;
+                h = h0 + ivec2(k % (2 * RC + 1), k / (2 * RC + 1)) - RC;
+            } else {
+                if (have_previous == 0) continue;
+                h = ivec2(round(decode(texelFetch(previous, tile, 0))));
+            }
+            if (all(lessThanEqual(abs(h), ivec2(2)))) continue;   // already a local candidate
+            for (int y = 0; y < 4; ++y)
+                for (int x = 0; x < 4; ++x) {
+                    ivec2 q = o0 + ivec2(x, y) * 3;
+                    s += abs(L(e0, q - h) - L(l0, q + h));
+                }
+            bias = 0.004 * float(abs(h.x) + abs(h.y));
+        }
+        atomicMin(pick[t][2], key(s + bias, c));
+    }
+    barrier();
+    ivec2 best;
+    {
+        int w = int(pick[t][2] & 63u);
+        if (w < 25) best = ring5(w);
+        else if (w < 25 + NC) { int k = w - 25; best = h0 + ivec2(k % (2 * RC + 1), k / (2 * RC + 1)) - RC; }
+        else best = ivec2(round(decode(texelFetch(previous, tile, 0))));
+    }
+
+    // ---- Half-pixel step around the winner (bilinear taps), index 0 = as is.
+#if HALF_STEP > 0
+    const int NH = 5;
+#else
+    const int NH = 1;
+#endif
+    vec2 inv = 1.0 / vec2(textureSize(e0, 0));
+    if (l < NH) {
+        vec2 h = vec2(best) + half_off(l);
+        mediump float s = 0.0;
+        for (int y = 0; y < 4; ++y)
+            for (int x = 0; x < 4; ++x) {
+                vec2 q = vec2(o0 + ivec2(x, y) * 3) + 0.5;
+                s += abs(textureLod(e0, (q - h) * inv, 0.0).r - textureLod(l0, (q + h) * inv, 0.0).r);
+            }
+        half_cost[t][l] = s;
+    }
+    barrier();
+    if (l == 0) {
+        int w = 0;
+        for (int i = 1; i < NH; ++i)
+            if (half_cost[t][i] < half_cost[t][w] - 0.02) w = i;
+        imageStore(field1, tile, encode(vec2(best) + half_off(w), half_cost[t][w], 0.0));
+    }
+}

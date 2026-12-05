@@ -25,50 +25,63 @@ repeats a frame. 60 fps games keep their real frames.
 
 | Directory | Description |
 | --- | --- |
-| `original/` | **Shipped in PeeledOS v7.9.** One `midpoint.comp` compute pass with a +/-4 px block search per 8x8 tile; repeats the previous picture when no match is found. |
-| `new/` | Experimental, not shipped. Three passes (`zest-search`, `zest-smooth`, `zest-render`): coarse-to-fine search with temporal candidates and half-pixel refinement, vector smoothing, per-pixel candidate selection and a blend fallback for cuts and flashes. Better pictures on PC, but too heavy on the Mali-G52. |
+| `light/` | **Shipped in PeeledOS v7.9.** Five compute passes tuned for the Mali-G52: a one-dispatch luma pyramid (`zest-lum`), a whole-screen cut/flash check (`zest-cut`), a coarse-to-fine block search in which one 64-thread work group handles four 8x8 tiles (`zest-search`, quarter size then full size, half-pixel refinement), vector smoothing (`zest-smooth`) and per-pixel candidate selection with a blend fallback for cuts and flashes (`zest-render`). |
+| `original/` | The first Zest: one `midpoint.comp` pass with a +/-4 px block search per 8x8 tile; repeats the previous picture when no match is found. |
+| `new/` | Experimental, not shipped. The 3-pass design that `light/` was derived from; better PC scores than `original/` but too heavy on the Mali-G52. |
 
 All variants share `framegen.h` and `peel-framegen.patch`; only the directory's
-`framegen.c` and `*.comp` shaders differ. **To switch implementations**, add a
-directory here with `framegen.c` (implementing `framegen.h`), its shaders and
-`test-framegen.c`, record its frontend hash under `frontend_sha256` in
-`../peel-runtime.json`, and change the one line `"zest_variant": "original"` to
-the directory name. `build-peel.py` compiles the selected directory and the
-packager checks the matching frontend hash.
+`framegen.c`, `*.comp` shaders and `test-framegen.c` differ. **To switch
+implementations**, add a directory here with `framegen.c` (implementing
+`framegen.h`), its shaders and `test-framegen.c`, record its frontend hash under
+`frontend_sha256` in `../peel-runtime.json`, and change the one line
+`"zest_variant": "light"` to the directory name. `build-peel.py` compiles the
+selected directory and the packager checks the matching frontend hash.
 
 ## Measurements
 
 RG DS Plus, Ultra Moon (a 30 fps game) at 1x, measured with a test frontend that
-contained both variants (same Zest code as the release; not the release binary):
+contained the variants (same Zest code as the release; not the release binary).
+Shown = top-screen pictures per second, game = emulated frames per second (60 is
+full speed), GPU = GPU time per generated frame:
 
-| Scene | Off: shown / game fps | original: shown / game fps, GPU per generated frame | new: shown / game fps, GPU |
+| Scene | Off: shown / game | original: shown / game, GPU | light: shown / game, GPU |
 | --- | --- | --- | --- |
-| Title | 30.0 / 59.9 | 59.6 / 59.7, 12.8-13.0 ms | 45.1-47.5 / 45.2-47.5, 25.5-29.4 ms |
-| Sea cutscene | 25.8 / 59.9 | 51.2-51.4 / 59.7-59.9, 8.3 ms | 31.4-33.6 / 46.0-49.4, 24.7-28.7 ms |
-| Dialogue | 30.0 / 60.0 | 60.0 / 60.0, 8.3 ms | 46.4-47.0 / 46.4-47.0, 25.1 ms |
+| Title | 29.9-30.0 / 59.8-60.0 | 59.7 / 59.7-59.9, 9.4-12.8 ms | 59.3-59.4 / 59.3-59.4, 13.7 ms |
+| Sea cutscene (with cuts) | 25.7-25.8 / 59.9 | 51.4 / 59.9, 8.3 ms | 51.6 / 59.9, 8.6 ms |
+| Dialogue | 30.0 / 60.0 | 60.0 / 60.0, 8.3 ms | 60.0 / 60.0, 8.5 ms |
 
-The original keeps full game speed while doubling the shown pictures. The new
-variant's search pass alone took about 21 ms per generated frame and slowed the
-game to 75-80%. In Luigi's Mansion: Dark Moon, which runs well below full speed
-on this handheld at 1x, Zest rarely has a repeated frame to fill; in one scene the
-original lowered game fps from 22.8 to 19.8-21.6.
+The earlier `new/` variant took 25-29 ms per generated frame and slowed the game
+to 75-80%. The light variant also costs 3.2-4.2 ms of main-thread CPU per
+generated frame (original 1.5-2.1 ms). In Luigi's Mansion: Dark Moon, which runs
+well below full speed on this handheld at 1x, the light variant's GPU time was
+11.3 ms median with peaks of 23-34 ms (95th percentile), and game fps in one
+scene was 19.5-21.2 with Zest against 20.3-22.7 with it off (original Zest: 21.7).
 
 PC holdout test on captured frames (llvmpipe, every other real frame hidden and
-regenerated; 13 scenes from two games): original 25.88 dB PSNR / 0.810 SSIM,
-new 28.40 dB / 0.871. These are picture-quality scores, not handheld speed.
+regenerated; 13 scenes from two games):
 
-`make pc-check` (default `VARIANT=original`, the shipped one; `VARIANT=new` for the 3-pass one)
-builds `test-framegen` for an EGL/GLES 3.1 context such as Mesa llvmpipe and checks
-camera pans, null frame repeats and bottom-screen isolation:
+| Variant | PSNR | SSIM |
+| --- | --- | --- |
+| original | 25.88 dB | 0.810 |
+| new | 28.40 dB | 0.871 |
+| light | 28.34 dB | 0.869 |
+
+These are picture-quality scores, not handheld speed.
+
+`make pc-check` (default `VARIANT=light`, the shipped one) builds
+`test-framegen` for an EGL/GLES 3.1 context such as Mesa llvmpipe and checks
+camera pans, null frame repeats, scene-cut blending and bottom-screen isolation.
+For `light/`, a few pixels on the outer ring of the checked area may differ by
+at most 8 levels per channel; everything inside must match exactly:
 
 ```sh
-LIBGL_ALWAYS_SOFTWARE=1 make pc-check VARIANT=original CPPFLAGS=-I/path/to/mesa/include
+LIBGL_ALWAYS_SOFTWARE=1 make pc-check VARIANT=light CPPFLAGS=-I/path/to/mesa/include
 ```
 
 ## Known limits
 
-With the shipped original variant, motion beyond about 4 pixels per frame pair,
-scene cuts and transparent or rotating effects fall back to repeating the
-previous picture, so those moments look like plain 30 fps. Generation adds
-about 8-13 ms of GPU time per generated frame on the Mali-G52 and can lower the
-speed of games that are already GPU-bound. Fast-forward disables generation.
+Motion beyond the search range (very fast camera turns), transparent or rotating
+effects can look soft for one generated frame; whole-screen cuts and flashes are
+shown as a blend of the two real frames. Generation adds about 8-14 ms of GPU
+time per generated frame on the Mali-G52 and can lower the speed of games that
+are already GPU-bound or below full speed. Fast-forward disables generation.

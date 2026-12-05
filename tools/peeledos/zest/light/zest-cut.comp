@@ -1,0 +1,22 @@
+#version 310 es
+// Zest (light) pass 2b: share of tiles without a match (scene cut / flash),
+// one workgroup. Replaces the mipmap chain of the full version.
+precision highp float;
+precision highp int;
+layout(local_size_x=64) in;
+layout(binding=2) uniform highp sampler2D field;
+layout(binding=0, rgba8) writeonly uniform highp image2D cut;
+shared float part[64];
+void main() {
+    ivec2 size = textureSize(field, 0);
+    int n = size.x * size.y, lane = int(gl_LocalInvocationIndex);
+    float s = 0.0;
+    for (int i = lane; i < n; i += 64) s += texelFetch(field, ivec2(i % size.x, i / size.x), 0).a;
+    part[lane] = s;
+    barrier();
+    if (lane == 0) {
+        float t = 0.0;
+        for (int i = 0; i < 64; ++i) t += part[i];
+        imageStore(cut, ivec2(0), vec4(t / float(n)));
+    }
+}

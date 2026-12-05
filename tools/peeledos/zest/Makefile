@@ -1,6 +1,6 @@
-# PC check for Zest (run in this directory). VARIANT selects a directory such as original/ (shipped) or new/.
+# PC check for Zest (run in this directory). VARIANT selects a directory such as light/ (shipped), original/ or new/.
 # Needs an OpenGL ES 3.1 capable EGL (Mesa llvmpipe works) and GLES3 headers on the include path.
-VARIANT ?= original
+VARIANT ?= light
 BUILD ?= build/$(VARIANT)
 GLES_LIBS ?= -l:libGLESv2.so.2
 EGL_LIBS ?= -l:libEGL.so.1

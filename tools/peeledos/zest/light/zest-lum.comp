@@ -1,0 +1,35 @@
+#version 310 es
+// Zest (light) pass 0: luminance pyramid of the newest top-screen picture.
+// One invocation per 4x4 block: full, half and quarter size luminance in
+// three separate RGBA16F textures (red = luminance), so the search can use
+// textureGather (4 texels per fetch) at every level.
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=1) uniform highp sampler2D picture;        // 400x240 RGBA8
+layout(binding=0, rgba16f) writeonly uniform highp image2D lum0;
+layout(binding=1, rgba16f) writeonly uniform highp image2D lum1;
+layout(binding=2, rgba16f) writeonly uniform highp image2D lum2;
+
+void main() {
+    ivec2 b = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = textureSize(picture, 0);
+    if (any(greaterThanEqual(b * 4, size))) return;
+    float s2 = 0.0;
+    for (int qy = 0; qy < 2; ++qy) {
+        for (int qx = 0; qx < 2; ++qx) {
+            float s1 = 0.0;
+            for (int y = 0; y < 2; ++y) {
+                for (int x = 0; x < 2; ++x) {
+                    ivec2 p = b * 4 + ivec2(qx * 2 + x, qy * 2 + y);
+                    float l = dot(texelFetch(picture, p, 0).rgb, vec3(0.299, 0.587, 0.114));
+                    imageStore(lum0, p, vec4(l));
+                    s1 += l;
+                }
+            }
+            imageStore(lum1, b * 2 + ivec2(qx, qy), vec4(s1 * 0.25));
+            s2 += s1;
+        }
+    }
+    imageStore(lum2, b, vec4(s2 * 0.0625));
+}

@@ -1,0 +1,88 @@
+#version 310 es
+// Zest pass 2: one invocation per tile. Re-tests the tile's own vector
+// against its neighbours' vectors, last frame's vector and "no motion",
+// and keeps the best one that also agrees with the neighbourhood.
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=4) uniform mediump sampler2D e0;      // luminance pyramids, full size
+layout(binding=7) uniform mediump sampler2D l0;
+layout(binding=2) uniform highp sampler2D field1;    // pass 1 result
+layout(binding=3) uniform highp sampler2D previous;  // final field of the last pair
+layout(binding=0, rgba8) writeonly uniform highp image2D field2;
+uniform int have_previous;
+
+#ifndef SMOOTH
+#define SMOOTH 0.12         // weight of disagreement with the 4 neighbour tiles
+#endif
+#ifndef BAD_COST
+#define BAD_COST 1.0
+#endif
+
+vec2 decode(vec4 f) { return (f.xy * 255.0 - 128.0) * 0.25; }
+vec4 encode(vec2 h, float c, float bad) {
+    return vec4(clamp(h * (4.0 / 255.0) + 128.0 / 255.0, 0.0, 1.0), clamp(c * 0.25, 0.0, 1.0), bad);
+}
+
+// 4x4 taps over a 12x12 px window around the tile, bilinear so that
+// quarter-pixel vectors work. Out-of-picture taps are skipped.
+float match(ivec2 tile, vec2 h) {
+    vec2 inv = 1.0 / vec2(textureSize(e0, 0));
+    mediump float sum = 0.0;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            vec2 q = vec2(tile * 8 - 1 + ivec2(x, y) * 3) + 0.5;
+            sum += abs(textureLod(e0, (q - h) * inv, 0.0).r - textureLod(l0, (q + h) * inv, 0.0).r);
+        }
+    }
+    return sum;
+}
+
+void main() {
+    ivec2 tile = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 last = textureSize(field1, 0) - 1;
+    if (any(greaterThan(tile, last))) return;
+
+    vec2 around[4];
+    around[0] = decode(texelFetch(field1, clamp(tile + ivec2(1, 0), ivec2(0), last), 0));
+    around[1] = decode(texelFetch(field1, clamp(tile - ivec2(1, 0), ivec2(0), last), 0));
+    around[2] = decode(texelFetch(field1, clamp(tile + ivec2(0, 1), ivec2(0), last), 0));
+    around[3] = decode(texelFetch(field1, clamp(tile - ivec2(0, 1), ivec2(0), last), 0));
+    vec2 candidate[7];
+    candidate[0] = decode(texelFetch(field1, tile, 0));
+    for (int i = 0; i < 4; ++i) candidate[1 + i] = around[i];
+    candidate[5] = have_previous != 0 ? decode(texelFetch(previous, tile, 0)) : vec2(0.0);
+    candidate[6] = vec2(0.0);
+
+#ifndef AGREE
+#define AGREE 0.3           // neighbours this close to the tile's own vector: keep it as is
+#endif
+    {
+        vec4 own = texelFetch(field1, tile, 0);
+        float spread = 0.0;
+        for (int n = 0; n < 4; ++n) { vec2 d = abs(around[n] - candidate[0]); spread = max(spread, d.x + d.y); }
+        if (spread <= AGREE) {
+            float sad = own.z * 4.0;
+            imageStore(field2, tile, encode(candidate[0], sad, sad >= BAD_COST ? 1.0 : 0.0));
+            return;
+        }
+    }
+    vec2 best = candidate[0];
+    float best_total = 1e9, best_sad = 16.0;
+#ifdef NO_SMOOTH
+    for (int i = 0; i < 1; ++i) {
+#else
+    for (int i = 0; i < 7; ++i) {
+#endif
+        vec2 h = candidate[i];
+        float sad = match(tile, h);
+        float rough = 0.0;
+        for (int n = 0; n < 4; ++n) {
+            vec2 d = abs(h - around[n]);
+            rough += min(d.x + d.y, 8.0);
+        }
+        float total = sad + SMOOTH * rough + 0.004 * (abs(h.x) + abs(h.y));
+        if (total < best_total) { best_total = total; best = h; best_sad = sad; }
+    }
+    imageStore(field2, tile, encode(best, best_sad, best_sad >= BAD_COST ? 1.0 : 0.0));
+}

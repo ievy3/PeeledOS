@@ -17,8 +17,8 @@ import subprocess
 HERE = Path(__file__).resolve().parent
 MANIFEST = json.loads((HERE / "peel-runtime.json").read_text(encoding="utf-8"))
 # The Zest implementation compiled into Peel comes from peel-runtime.json ("zest_variant"): any
-# directory under zest/ with framegen.c and its *.comp shaders, e.g. "original" (shipped in v7.9)
-# or "new" (3-pass, too heavy on Mali-G52). The packager checks the matching frontend hash.
+# directory under zest/ with framegen.c and its *.comp shaders: "light" (shipped in v7.9),
+# "original" (one pass) or "new" (3-pass, too heavy on Mali-G52). The packager checks the matching frontend hash.
 ZEST_VARIANT = MANIFEST["zest_variant"]
 # The core embeds its configure time. Default SOURCE_DATE_EPOCH to the release core's build date
 # so a rebuild from the same source path reproduces the recorded SHA-256 (see BUILD.md).

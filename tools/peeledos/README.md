@@ -8,7 +8,7 @@ PeeledOS v7.9 ships Peel r12 with two optional additions: [SGSR 1](sgsr/README.m
 python3 tools/peeledos/build-peel.py /path/to/unpacked-peel-source   /path/to/rt11-build-command.json build-peel --gles-lib-dir mesa-output/stage/usr/lib
 ```
 
-v7.9 ships the original one-pass Zest (`zest/original`). To ship another implementation (for example a lighter version of `zest/new`), put it in its own directory under `zest/`, record its frontend hash in `peel-runtime.json` and change the one line `"zest_variant": "original"` to that directory's name; the packager then expects the frontend hash recorded for it.
+v7.9 ships the light Zest (`zest/light`), tuned for the Mali-G52. To ship another implementation, put it in its own directory under `zest/`, record its frontend hash in `peel-runtime.json` and change the one line `"zest_variant": "light"` to that directory's name; the packager then expects the frontend hash recorded for it.
 
 ## Mesa 26.3.1
 

@@ -1,0 +1,135 @@
+#version 310 es
+// Zest pass 3: build the midpoint picture from the tile vectors.
+// Convention: midpoint(p) = mix(earlier(p - h), later(p + h)); motion is 2h.
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=0) uniform highp sampler2D earlier;
+layout(binding=1) uniform highp sampler2D later;
+layout(binding=2) uniform highp sampler2D field;     // final vectors, bilinear
+layout(binding=5) uniform mediump sampler2D cut;     // 1x1: share of unmatched tiles (zest-cut)
+layout(binding=0, rgba8) writeonly uniform highp image2D midpoint;
+
+// Defaults are the shipped configuration. The switches only exist so the
+// PC harness can re-score each improvement step (see RESULTS.md).
+#ifndef FIELD_MODE
+#define FIELD_MODE 3        // 0 = one vector per tile, 1 = bilinear field, 3 = per-pixel pick
+#endif
+#ifndef PICK_SOFT
+#define PICK_SOFT 10.0      // per-pixel candidates are weighted exp(-PICK_SOFT * error)
+#endif
+#ifndef EXACT
+#define EXACT 0.03          // RGB error (sum of 3 channels, 0..3) counted as an exact match
+#endif
+#ifndef PICK_BIAS
+#define PICK_BIAS 0.01      // per-pixel preference for the smooth (bilinear) vector
+#endif
+#ifndef SCENE_CUT
+#define SCENE_CUT 0.45      // share of unmatched tiles that means "new scene / flash"
+#endif
+#ifndef TRUST_LO            // tile match cost (16-tap luminance SAD) where the
+#define TRUST_LO 1.2        // warped picture starts to fade toward a plain blend
+#endif
+#ifndef TRUST_HI
+#define TRUST_HI 2.5
+#endif
+#ifndef PF_LO               // same per pixel, on the best candidate's RGB error
+#define PF_LO 0.2
+#endif
+#ifndef PF_HI
+#define PF_HI 0.5
+#endif
+
+vec2 decode(vec4 f) { return (f.xy * 255.0 - 128.0) * 0.25; }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 isize = textureSize(earlier, 0);
+    if (any(greaterThanEqual(p, isize))) return;
+    vec2 size = vec2(isize), center = vec2(p) + 0.5;
+    vec3 plain = 0.5 * (texelFetch(earlier, p, 0).rgb + texelFetch(later, p, 0).rgb);
+
+#ifndef NO_SCENE
+    // zest-cut holds the share of tiles without a match.
+    // A plain blend (one frame of cross-fade) beats repeating the earlier
+    // frame for flashes and fades, and is barely visible on a hard cut.
+    if (texelFetch(cut, ivec2(0), 0).r > SCENE_CUT) {
+        imageStore(midpoint, p, vec4(plain, 1.0));
+        return;
+    }
+#endif
+
+#if FIELD_MODE == 0
+    vec4 f = texelFetch(field, p / 8, 0);
+#else
+    vec4 f = textureLod(field, center / size, 0.0);
+#endif
+    vec2 h = decode(f);
+    vec3 color;
+    float pix_trust = 1.0;
+
+#if FIELD_MODE == 3
+    // Per-pixel choice among the four tile vectors around the pixel, the
+    // smooth (bilinear) vector and "no motion": the candidates whose two ends
+    // agree win. Fixes small objects and object edges that a tile-sized
+    // vector smears.
+    {
+        ivec2 last = textureSize(field, 0) - 1;
+        ivec2 t0 = ivec2(floor(center / 8.0 - 0.5));
+        vec2 cand[6];
+        cand[0] = h;
+        cand[1] = decode(texelFetch(field, clamp(t0, ivec2(0), last), 0));
+        cand[2] = decode(texelFetch(field, clamp(t0 + ivec2(1, 0), ivec2(0), last), 0));
+        cand[3] = decode(texelFetch(field, clamp(t0 + ivec2(0, 1), ivec2(0), last), 0));
+        cand[4] = decode(texelFetch(field, clamp(t0 + ivec2(1, 1), ivec2(0), last), 0));
+        cand[5] = vec2(0.0);
+        float best = 1e9;
+        vec3 best_color = plain, acc = vec3(0.0);
+        float wsum = 0.0;
+        for (int i = 0; i < 6; ++i) {
+            vec2 c = cand[i];
+            vec3 a = textureLod(earlier, (center - c) / size, 0.0).rgb;
+            vec3 b = textureLod(later, (center + c) / size, 0.0).rgb;
+            vec3 d = abs(a - b);
+            vec2 dv = abs(c - h);
+            float e = d.r + d.g + d.b + PICK_BIAS * (dv.x + dv.y);
+            if (e < best) { best = e; best_color = 0.5 * (a + b); }
+            float w = exp(-PICK_SOFT * e);
+            acc += w * (a + b); wsum += w;
+        }
+#ifdef NO_SOFT
+        color = best_color;
+#else
+        // An exact match is kept exact (sharp UI, static pictures, pans of
+        // fine texture); otherwise the well-matching candidates are mixed.
+        color = best < EXACT ? best_color : acc / (2.0 * wsum);
+#endif
+#ifndef NO_PIX_FALLBACK
+        // No vector makes the two ends agree (lighting change, particles,
+        // transparent effects): fade toward the plain blend, which ghosts
+        // softly instead of tearing.
+        pix_trust = 1.0 - smoothstep(PF_LO, PF_HI, best);
+#endif
+    }
+#else
+    {
+        vec2 pa = center - h, pb = center + h;
+        vec3 ca = textureLod(earlier, pa / size, 0.0).rgb;
+        vec3 cb = textureLod(later, pb / size, 0.0).rgb;
+        // An end outside the picture has no data: take the other one.
+        bool out_a = any(lessThan(pa, vec2(0.0))) || any(greaterThan(pa, size));
+        bool out_b = any(lessThan(pb, vec2(0.0))) || any(greaterThan(pb, size));
+        float wa = out_a == out_b ? 0.5 : (out_a ? 0.0 : 1.0);
+        color = mix(cb, ca, wa);
+    }
+#endif
+    color = mix(plain, color, pix_trust);
+
+#ifndef NO_FALLBACK
+    // Where the tile search found no good match, fade to a plain blend
+    // (the original Zest showed the earlier frame here, i.e. a judder).
+    float trust = 1.0 - smoothstep(TRUST_LO, TRUST_HI, f.z * 4.0);
+    color = mix(plain, color, trust);
+#endif
+    imageStore(midpoint, p, vec4(color, 1.0));
+}
