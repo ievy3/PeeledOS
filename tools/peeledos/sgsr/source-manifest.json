@@ -1,0 +1,30 @@
+{
+  "base": "Peel r12",
+  "cache_pin": "b82e1fb660199119d9179f90487cd2f9",
+  "changes": {
+    "src/citra_libretro/core_settings.cpp": {
+      "before": "712d2ed7da5c2a917312621a1f0d67fd2f4c78c6836549a1db397076e59c2427",
+      "after": "0085c1f759fa9be8449893c9c24512da35d6e7954a22fe844b5d0c4549b75e19"
+    },
+    "src/citra_libretro/emu_window/libretro_window.cpp": {
+      "before": "1f184020420d94106b5ed503e5f2be52f53cb306a0274af2926a8cdd1610096a",
+      "after": "9399fb0865e3584e7a48482191a7900235aa70b869a2490154668e8966d00c37"
+    },
+    "src/video_core/host_shaders/CMakeLists.txt": {
+      "before": "9b91e626ba7f888544e34ea810eb0b207ecc5a958a84537fdf37ca26fe1282e8",
+      "after": "009ca49632c0cf32f12a2379aa3fd7deb30e798db49d2e36eeb1938a8a742b73"
+    },
+    "src/video_core/host_shaders/opengl_present_sgsr1.frag": {
+      "before": null,
+      "after": "04b852d4c7e7413b202a55956a31dea09929b54d4d8c719f69f42e086038d070"
+    },
+    "src/video_core/renderer_opengl/renderer_opengl.cpp": {
+      "before": "6d0e324ea57a366ce6f5d7f2c1fc27fbb74c244ee87868571e550429641945b4",
+      "after": "89854d25db899bb19f6e360ebda38b706abbe5b0391884ea76d005330585edf0"
+    },
+    "src/video_core/renderer_opengl/renderer_opengl.h": {
+      "before": "0e9908d56a7730b58e30b2573e6beac30385d21fd0f60ea9adadd6577588b841",
+      "after": "f4b6d7790e57ed5ad4acd6a5fd192c89157b28f35509e8f5fa749abeb18cafb1"
+    }
+  }
+}

@@ -36,6 +36,7 @@ namespace banana
 		const char* const FRONTEND[] = { "auto", "bananafront", "retroarch", nullptr };
 		const char* const NDS[] = { "superdrastic", "bananads", nullptr };
 		const char* const PEEL_RES[] = { "default", "1", "1.5", "2", nullptr };
+		const char* const PEEL_UPSCALING[] = { "default", "off", "sgsr1", "sgsr1_edge", nullptr };
 		const char* const PEEL_LANG[] = { "default", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish",
 			"Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese", nullptr };
 		const char* const PANEL[] = { "panel", "off", nullptr };
@@ -108,6 +109,8 @@ namespace banana
 			{ "nds_swap_ab", "off", ENUM, ON_OFF, 0, 0, true },
 			{ "nds_swap_xy", "off", ENUM, ON_OFF, 0, 0, true },	// (#343: a card from before, nds_swap_ab's)
 			{ "peel_resolution", "default", ENUM, PEEL_RES, 0, 0, true },
+			{ "peel_upscaling", "default", ENUM, PEEL_UPSCALING, 0, 0, true },
+			{ "peel_framegen", "off", ENUM, ON_OFF, 0, 0, true },
 			{ "peel_language", "default", ENUM, PEEL_LANG, 0, 0, true },
 			{ "share", "off", ENUM, ON_OFF, 0, 0 },
 			{ "share_login", "password", ENUM, LOGIN, 0, 0 },

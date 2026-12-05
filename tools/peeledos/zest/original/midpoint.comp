@@ -1,0 +1,60 @@
+#version 310 es
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=0, rgba8) readonly uniform highp image2D earlier;
+layout(binding=1, rgba8) readonly uniform highp image2D later;
+layout(binding=2, rgba8) writeonly uniform highp image2D midpoint;
+
+// One motion vector per 8x8 tile. Share luminance reads across 81
+// candidate displacements, from -4 to +4 native pixels in each axis.
+shared float a[144], b[144], cost[81];
+shared int winner;
+ivec2 direction(int i) { return ivec2(i % 9, i / 9) - 4; }
+float luminance(vec4 c) { return dot(c.rgb, vec3(0.299, 0.587, 0.114)); }
+
+void main() {
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 base = ivec2(gl_WorkGroupID.xy) * 8;
+    ivec2 limit = imageSize(earlier) - 1;
+    for (int i = lane; i < 144; i += 64) {
+        ivec2 p = clamp(base + ivec2(i % 12, i / 12) - 2, ivec2(0), limit);
+        a[i] = luminance(imageLoad(earlier, p));
+        b[i] = luminance(imageLoad(later, p));
+    }
+    barrier();
+    for (int i = lane; i < 81; i += 64) {
+        ivec2 d = direction(i);
+        ivec2 before = d / 2, after = d - before;
+        float error = 0.0;
+        for (int y = 0; y < 8; y += 2) {
+            for (int x = 0; x < 8; x += 2) {
+                int q = (y + 2) * 12 + x + 2;
+                error += abs(a[q - before.y * 12 - before.x] -
+                             b[q + after.y * 12 + after.x]);
+            }
+        }
+        cost[i] = error + 0.003 * float(abs(d.x) + abs(d.y));
+    }
+    barrier();
+    if (lane == 0) {
+        winner = 40; // Prefer stationary when a block has no detail.
+        for (int i = 0; i < 81; ++i)
+            if (cost[i] < cost[winner]) winner = i;
+    }
+    barrier();
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThan(p, limit))) return;
+    vec4 color = imageLoad(earlier, p);
+    if (cost[winner] < 1.0) {
+        ivec2 d = direction(winner);
+        ivec2 left = d / 2, right = d - left;
+        vec4 c0 = imageLoad(earlier, clamp(p - left, ivec2(0), limit));
+        vec4 c1 = imageLoad(later, clamp(p + right, ivec2(0), limit));
+        // Sample both adjacent positions for odd (half-pixel) motion.
+        vec4 c2 = imageLoad(earlier, clamp(p - right, ivec2(0), limit));
+        vec4 c3 = imageLoad(later, clamp(p + left, ivec2(0), limit));
+        color = (c0 + c1 + c2 + c3) * 0.25;
+    }
+    imageStore(midpoint, p, vec4(color.rgb, 1.0));
+}

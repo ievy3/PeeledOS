@@ -30,6 +30,8 @@ PEEL_OPTS=$runtime/core-options.cfg
 # Apply menu overrides to a per-launch copy. The selected Peel options file stays intact.
 settings=${BANANA_DATA:-/data/banana}/settings.conf
 menu_language=en
+# Zest frame generation for the top screen: off unless the menu (or the caller) turns it on.
+framegen=${PEEL_TOP_FRAMEGEN:-0}
 if [ -r "$settings" ]; then
     peel_setting() {
         awk -v key="$1" '
@@ -49,23 +51,28 @@ if [ -r "$settings" ]; then
     }
     # The pause menu follows the OS UI, independently of the emulated 3DS language.
     case $(peel_setting language) in ko) menu_language=ko ;; esac
+    case $(peel_setting peel_framegen) in on) framegen=1 ;; off) framegen=0 ;; esac
     resolution=$(peel_setting peel_resolution)
+    upscaling=$(peel_setting peel_upscaling)
     language=$(peel_setting peel_language)
     case "$resolution" in 1|1.5|2) ;; *) resolution= ;; esac
+    case "$upscaling" in off|sgsr1|sgsr1_edge) ;; *) upscaling= ;; esac
     case "$language" in
         English|Japanese|French|Spanish|German|Italian|Dutch|Portuguese|Russian|Korean|"Traditional Chinese"|"Simplified Chinese") ;;
         *) language= ;;
     esac
-    if [ -n "$resolution$language" ]; then
+    if [ -n "$resolution$language$upscaling" ]; then
         if override=$(mktemp /run/peel-options.XXXXXX); then
             trap 'rm -f "$override"' EXIT
-            if awk -v res="$resolution" -v lang="$language" '
+            if awk -v res="$resolution" -v lang="$language" -v upscale="$upscaling" '
                 BEGIN {
                     if (res != "") printf "citra_resolution_factor = \"%s\"\n", res
                     if (lang != "") printf "citra_language_value = \"%s\"\n", lang
+                    if (upscale != "") printf "citra_screen_upscaling = \"%s\"\n", upscale
                 }
                 res != "" && /^[[:space:]]*citra_resolution_factor[[:space:]]*=/ { next }
                 lang != "" && /^[[:space:]]*citra_language_value[[:space:]]*=/ { next }
+                upscale != "" && /^[[:space:]]*citra_screen_upscaling[[:space:]]*=/ { next }
                 { print }
             ' "$PEEL_OPTS" > "$override"; then
                 PEEL_OPTS=$override
@@ -76,7 +83,9 @@ if [ -r "$settings" ]; then
     fi
 fi
 PEEL_MENU_LANGUAGE=$menu_language
-export PEEL_MENU_LANGUAGE
+case "$framegen" in 1) ;; *) framegen=0 ;; esac
+PEEL_TOP_FRAMEGEN=$framegen
+export PEEL_MENU_LANGUAGE PEEL_TOP_FRAMEGEN
 
 HOME=$state
 XDG_CONFIG_HOME=$state

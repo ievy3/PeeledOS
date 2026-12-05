@@ -14,9 +14,12 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 ## What's new
 
-PeeledOS v7.8 includes **Peel r12** with texture-downscale and bloom alignment corrections. Peel's pause menu now follows **Settings → System → Language**, independently of the emulated 3DS language. English and Korean are supported; other UI languages fall back to English. See the [r12 changes and device checks](tools/peeledos/r12.md).
+PeeledOS v7.9 adds two optional picture settings for Peel, both **off** by default:
 
-The BananaOS 0.6.0.1 base, App Store, LZ4 zram and dedicated Peel Mesa driver remain as in v7.7. This release focuses on rendering correctness and menu language; it does not claim a general FPS increase.
+- **Screen upscaling**: SGSR 1 (or SGSR 1 with edge direction) enlarges the finished top-screen picture to at least 2x. With 3D resolution 1x it gives a sharper 2x-sized picture with less rendering work than native 2x; it is not native 2x detail. See [SGSR](tools/peeledos/sgsr/README.md).
+- **Frame generation**: Zest, Peel's own GPU frame interpolation, fills the repeated frames of 30 fps games on the top screen for smoother motion. It does not speed up emulation and uses extra GPU time. See [Zest](tools/peeledos/zest/README.md).
+
+Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r12 changes](tools/peeledos/r12.md)). The BananaOS 0.6.0.1 base, App Store, LZ4 zram, kernel and dedicated Peel Mesa driver remain as in v7.8.
 
 [All releases](https://github.com/ievy3/PeeledOS/releases) · [Earlier v7 builds](https://github.com/ievy3/PeeledOS/blob/v7.5/README.md#whats-new)
 
@@ -24,10 +27,10 @@ The BananaOS 0.6.0.1 base, App Store, LZ4 zram and dedicated Peel Mesa driver re
 
 | Starting point | Download |
 | --- | --- |
-| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v7.8/PeeledOS-v7.8-rgds-plus.img.gz) |
-| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v7.8/banana-rgds-plus-0.6.0.1-peeled.v7.8.update.tar) |
+| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v7.9/PeeledOS-v7.9-rgds-plus.img.gz) |
+| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v7.9/banana-rgds-plus-0.6.0.1-peeled.v7.9.update.tar) |
 
-Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v7.8/SHA256SUMS).
+Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v7.9/SHA256SUMS).
 
 ### New card
 
@@ -47,9 +50,9 @@ On PeeledOS v7.3 or later, you can also use **Check for updates**. Enable **Test
 
 <img src="docs/img/peeledos/peel-3ds.png" width="128" alt="Pixel art of a blue New Nintendo 3DS LL with Peel on its top screen">
 
-Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs the r12 core and displays the game across both screens. For games rebuilt with the Pocket Native PC kit, copy the kit's "Pocket Native" folder into `roms/3ds/` and select the same shelf.
+Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel runs its r12-based core and displays the game across both screens. For games rebuilt with the Pocket Native PC kit, copy the kit's "Pocket Native" folder into `roms/3ds/` and select the same shelf.
 
-Under **Settings → Nintendo DS / 3DS → Nintendo 3DS**, you can set the internal 3D resolution and emulated console language and look up Peel's hotkeys. Changes apply the next time you launch a game.
+Under **Settings → Nintendo DS / 3DS → Nintendo 3DS**, you can set the internal 3D resolution, screen upscaling, frame generation and emulated console language, and look up Peel's hotkeys. Changes apply the next time you launch a game.
 
 On a fresh card, Peel stores saves under `/data/peel/save`. Development cards with an existing `/data/3ds-dev/save` directory keep using it. Save from within the game before exiting.
 
@@ -70,7 +73,7 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
-See the [v7.8 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.8) for firmware validation and [r12 device checks](tools/peeledos/r12.md) for rendering and menu results. The inherited Store checks are in the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7); the original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
+See the [v7.9 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.9) for firmware validation, [SGSR](tools/peeledos/sgsr/README.md) and [Zest](tools/peeledos/zest/README.md) for the new settings, and [r12 device checks](tools/peeledos/r12.md) for rendering and menu results. The inherited Store checks are in the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7); the original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
 
 When reporting an issue, include the firmware version, the steps to reproduce it and any relevant files from `banana/logs/`.
 

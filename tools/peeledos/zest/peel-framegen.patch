@@ -1,0 +1,85 @@
+--- a/peel/peel.c
++++ b/peel/peel.c
+@@ -42,6 +42,7 @@
+ #include <drm_fourcc.h>
+ #include <alsa/asoundlib.h>
+ #include <libretro.h>
++#include "framegen.h"
+ 
+ // ---------------------------------------------------------------- 공통
+ static FILE *logf_;
+@@ -104,6 +105,8 @@
+ #define NBUF 4
+ static struct buf bufs[NBUF];                   // 코어가 그리는 버퍼: 화면에 있는 것 / 플립 대기 / 완성돼 차례를 기다리는 것 / 그리는 중
+ static unsigned depth_rb;
++static struct framegen *top_fg;
++static int want_top_fg;
+ static int FW, FH;                              // 코어 프레임 크기 (400x480 @1x)
+ static int cur;                                 // 지금 코어가 그리는 버퍼 (주 스레드만 씀)
+ // 아래는 주 스레드와 화면 스레드가 같이 쓴다 (mx 로 보호)
+@@ -291,6 +294,10 @@
+     }
+     for (int i = 0; i < NBUF; i++) buf_make(&bufs[i], w, h, 1);
+     glFinish();
++    if (want_top_fg) {
++        top_fg = framegen_create(w, h, (int)(240 * (w / 400.0)));
++        say("top frame generation %s (%dx%d)", top_fg ? "ready" : "unavailable", w, h);
++    }
+     cur = 0; need_rects = 1;
+     say("버퍼 %dx%d x%d (%.1f MB)", w, h, NBUF, w * h * 4 * NBUF / 1048576.0);
+ }
+@@ -1188,6 +1195,7 @@
+     new_geom_w = new_geom_h = 0;
+     { const char *tp = getenv("PEEL_TRACE"); if (tp && (trf = fopen(tp, "w"))) setvbuf(trf, NULL, _IOFBF, 1 << 16); }
+     trace_images = trf ? atoi(envs("PEEL_CONTENT_TRACE", "0")) : 0;
++    want_top_fg = !strcmp(envs("PEEL_TOP_FRAMEGEN", "0"), "1");
+     bufs_make(av.geometry.base_width, av.geometry.base_height);
+     if (present(0)) die("화면을 못 켬 (플레인 확대/뒤집기가 안 되는 기기?): %s", strerror(errno));
+     audio_open(av.timing.sample_rate);
+@@ -1212,6 +1220,7 @@
+         if (ctl_fd >= 0) ctl_poll();
+         if (n_ffkeys) ff_on = auto_on(21, NULL, NULL);
+         if (menu_req) {
++            framegen_reset(top_fg);
+             menu_run();                                                  // 게임이 멈춰 있는 동안의 시간은 속도 맞춤에서 뺀다
+             if (quit_req) break;
+             t_prev = now(); debt = 0; fps_t0 = t_prev; fps_f0 = frame_no;
+@@ -1241,8 +1250,20 @@
+         unsigned hb = (unsigned)(dt * 20000); hist[hb > NH ? NH : hb]++;
+         int waited = 0;
+         double d = debt + (now() - t_prev) - period;
+-        if (got_frame) {
+-            if ((int)vid_w != FW || (int)vid_h != FH) { new_geom_w = vid_w; new_geom_h = vid_h; }
++        if (got_frame && ((int)vid_w != FW || (int)vid_h != FH)) {
++            new_geom_w = vid_w; new_geom_h = vid_h;
++        }
++        enum framegen_output output = got_frame ? FG_REAL : FG_HOLD;
++        if (top_fg) {
++            if (ff_on || (new_geom_w && (new_geom_w != FW || new_geom_h != FH))
++                || now() - t_prev > 3 * period) {
++                framegen_reset(top_fg);
++            } else {
++                output = framegen_tick(top_fg, bufs[cur].fbo, frame_no, got_frame);
++            }
++            if (trf) fprintf(trf, "G %ld %d\n", frame_no, output);
++        }
++        if (output != FG_HOLD) {
+             if (shot_req) { int test = shot_at != NULL || ctl_shot; shot_req = 0; ctl_shot = 0; screenshot(cur, test); }
+             if (trace_images == 1) trace_top_image(cur);
+             if (fps_on) fps_draw(fps_now);
+@@ -1262,6 +1283,7 @@
+         if (new_geom_w && (new_geom_w != FW || new_geom_h != FH) && got_frame) {
+             say("프레임 크기 바뀜 %dx%d -> %dx%d", FW, FH, new_geom_w, new_geom_h);
+             presenter_stop();
++            framegen_destroy(top_fg); top_fg = NULL;
+             for (int i = 0; i < NBUF; i++) buf_free(&bufs[i]);
+             if (depth_rb) { glDeleteRenderbuffers(1, &depth_rb); depth_rb = 0; }
+             bufs_make(new_geom_w, new_geom_h);
+@@ -1300,6 +1322,7 @@
+     presenter_stop();
+     if (trf) { fclose(trf); trf = NULL; }           // 화면 스레드가 멈춘 뒤에 닫는다
+     if (pcm) { snd_pcm_drop(pcm); snd_pcm_close(pcm); }
++    framegen_destroy(top_fg);
+     if (have_hw && hw.context_destroy) hw.context_destroy();
+     retro_unload_game_p(); retro_deinit_p();
+     say("코어 정리 끝");

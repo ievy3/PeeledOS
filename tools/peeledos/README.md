@@ -1,8 +1,14 @@
 # Build the RG DS Plus graphics stack and installer
 
-## Peel r12
+## Peel for PeeledOS v7.9
 
-For the verified rendering corrections and the English/Korean pause-menu fix, see [Peel r12](r12.md). Build this version with `build-r12.py`.
+PeeledOS v7.9 ships Peel r12 with two optional additions: [SGSR 1](sgsr/README.md) screen upscaling in the core and [Zest](zest/README.md) frame generation in the frontend. Both are off by default and are chosen in Settings > Nintendo DS / 3DS > Nintendo 3DS. Build this runtime with `build-peel.py`; its binary hashes and the Zest variant are recorded in [peel-runtime.json](peel-runtime.json). The r12 rendering corrections and pause-menu fix are described in [Peel r12](r12.md) (`build-r12.py` builds plain r12).
+
+```sh
+python3 tools/peeledos/build-peel.py /path/to/unpacked-peel-source   /path/to/rt11-build-command.json build-peel --gles-lib-dir mesa-output/stage/usr/lib
+```
+
+To ship the original Zest instead of the new one, change `"zest_variant": "new"` to `"original"` in `peel-runtime.json` and rebuild; the packager then expects the frontend hash recorded for that variant.
 
 ## Mesa 26.3.1
 
@@ -35,7 +41,7 @@ Build the `banana-ui` binary for ARM64 from this checkout. When starting from th
 
 Stage Peel's patched Mesa from the previous firmware using the EGL, GLES and GBM versioned libraries and symlinks, `libgallium-26.3.1.so`, and `gbm/dri_gbm.so`. The packager puts this stack in `/usr/lib/peel/mesa`, which the Peel launcher selects. Other apps use the base operating system's graphics stack.
 
-Prepare a runtime directory containing the verified r12 `peel`, `azahar_libretro.so` and `core/LICENSE.txt` renamed to `LICENSE.txt`. The exact release binary hashes are in [r12.json](r12.json). To rebuild, unpack `Peel-r12-source.tar.gz` and follow its English `BUILD.md`; it includes the complete patched core, frontend, dedicated Mesa source, build settings and licenses. The packager verifies both r12 runtime hashes before creating the firmware.
+Prepare a runtime directory containing the verified `peel`, `azahar_libretro.so` and `core/LICENSE.txt` renamed to `LICENSE.txt`. The exact release binary hashes are in [peel-runtime.json](peel-runtime.json). To rebuild, unpack `Peel-r12-sgsr-zest-source.tar.gz` and follow its English `BUILD.md`; it includes the complete patched core, frontend, dedicated Mesa source, build settings and licenses. The packager verifies both runtime hashes before creating the firmware and installs the SGSR license next to Azahar's.
 
 Peel defaults to `AZAHAR_GL_COPY_TILES=1`, `AZAHAR_GL_HOST_DEPTH=1` and `PEEL_GLES_SEPARABLE_SHADERS=0`. To test the optional shader mode, set `PEEL_GLES_SEPARABLE_SHADERS=1` in the environment when invoking `/usr/libexec/banana/run-peel`. It can shorten first-use shader preparation and slow down repeated gameplay in some scenes.
 
@@ -45,7 +51,7 @@ zram_update=/path/to/banana-rgds-plus-0.5.3.6-peeled.v7.6.update.tar
 sudo bash tools/peeledos/package-rgds-plus.sh \
   /path/to/rgds-plus-base-card.img.gz "$base_update" "$zram_update" \
   mesa-output/stage /path/to/peel-runtime /path/to/arm64/banana-ui \
-  output/rgds-plus/peeledos-v7.8
+  output/rgds-plus/peeledos-v7.9
 ```
 
 The packager writes the card image, update archive and the SHA-256 manifests, including `SHA256SUMS-rgds-plus.txt` for OTA discovery.

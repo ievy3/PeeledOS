@@ -1,0 +1,306 @@
+--- a/src/citra_libretro/core_settings.cpp
++++ b/src/citra_libretro/core_settings.cpp
+@@ -62,5 +62,9 @@
+ static constexpr const char* use_disk_shader_cache = citra_setting(BaseKeys::use_disk_shader_cache);
+ static constexpr const char* resolution_factor = citra_setting(BaseKeys::resolution_factor);
++static constexpr const char* screen_upscaling = "citra_screen_upscaling";
++static constexpr const char* output_resolution_factor = "citra_output_resolution_factor";
++static constexpr const char* screen_upscaling_sharpness = "citra_screen_upscaling_sharpness";
++static constexpr const char* screen_upscaling_bottom = "citra_screen_upscaling_bottom";
+ static constexpr const char* texture_filter = citra_setting(BaseKeys::texture_filter);
+ static constexpr const char* texture_sampling = citra_setting(BaseKeys::texture_sampling);
+ static constexpr const char* custom_textures = citra_setting(BaseKeys::custom_textures);
+@@ -375,6 +379,37 @@
+             { nullptr, nullptr }
+         },
+         config::enabled
++    },
++    {
++        config::graphics::screen_upscaling,
++        "Screen Upscaling (Restart)", "Screen Upscaling",
++        "SGSR 1 upscales the completed picture. With Auto output, it presents at least 2x "
++        "without changing Internal Resolution. It cannot recreate native 2x rendering detail.",
++        nullptr, config::category::graphics,
++        {{"off", "Off"}, {"sgsr1", "SGSR 1"}, {"sgsr1_edge", "SGSR 1 with edge direction"}, {nullptr, nullptr}},
++        "off"
++    },
++    {
++        config::graphics::output_resolution_factor,
++        "Output Resolution (Restart)", "Output Resolution",
++        "Auto follows Internal Resolution, or at least 2x with SGSR. Explicit 2x can also "
++        "compare ordinary filtering at the same output size. Never lowers Internal Resolution.",
++        nullptr, config::category::graphics,
++        {{"auto", "Auto"}, {"2", "2x output"}, {nullptr, nullptr}}, "auto"
++    },
++    {
++        config::graphics::screen_upscaling_sharpness,
++        "SGSR Sharpness (Restart)", "SGSR Sharpness",
++        "Sharpening strength for SGSR 1. Lower values reduce edge emphasis.",
++        nullptr, config::category::graphics,
++        {{"50", "50%"}, {"100", "100%"}, {"150", "150%"}, {"200", "200%"}, {nullptr, nullptr}}, "100"
++    },
++    {
++        config::graphics::screen_upscaling_bottom,
++        "SGSR Bottom Screen (Restart)", "SGSR Bottom Screen",
++        "Also apply SGSR to the bottom screen. Off preserves its normal filtering and saves GPU work.",
++        nullptr, config::category::graphics,
++        {{"disabled", "Off"}, {"enabled", "On"}, {nullptr, nullptr}}, "disabled"
+     },
+     {
+         config::graphics::resolution_factor,
+@@ -1057,6 +1092,16 @@
+ 
+     auto resolution = LibRetro::FetchVariable(config::graphics::resolution_factor, "1");
+     Settings::values.resolution_factor = std::stof(resolution);
++    const auto upscale = LibRetro::FetchVariable(config::graphics::screen_upscaling, "off");
++    Settings::values.screen_upscaling =
++        upscale == "sgsr1" ? Settings::ScreenUpscaling::SGSR1 :
++        upscale == "sgsr1_edge" ? Settings::ScreenUpscaling::SGSR1Edge :
++                                  Settings::ScreenUpscaling::Filter;
++    const auto sharpness = LibRetro::FetchVariable(config::graphics::screen_upscaling_sharpness, "100");
++    Settings::values.screen_upscaling_sharpness =
++        sharpness == "50" ? 50u : sharpness == "150" ? 150u : sharpness == "200" ? 200u : 100u;
++    Settings::values.screen_upscaling_bottom =
++        LibRetro::FetchVariable(config::graphics::screen_upscaling_bottom, config::disabled) == config::enabled;
+ 
+     Settings::values.texture_filter =
+         GetTextureFilter(LibRetro::FetchVariable(config::graphics::texture_filter, "none"));
+--- a/src/citra_libretro/emu_window/libretro_window.cpp
++++ b/src/citra_libretro/emu_window/libretro_window.cpp
+@@ -255,6 +255,12 @@
+     bool emulated_pointer = true;
+ 
+     float scaling = Settings::values.resolution_factor.GetValue();
++    const auto output = LibRetro::FetchVariable("citra_output_resolution_factor", "auto");
++    const auto upscale = Settings::values.screen_upscaling.GetValue();
++    if (output == "2" || upscale == Settings::ScreenUpscaling::SGSR1 ||
++        upscale == Settings::ScreenUpscaling::SGSR1Edge) {
++        scaling = std::max(scaling, 2.0f);
++    }
+     bool swapped = Settings::values.swap_screen.GetValue();
+ 
+     switch (Settings::values.layout_option.GetValue()) {
+--- a/src/video_core/host_shaders/CMakeLists.txt
++++ b/src/video_core/host_shaders/CMakeLists.txt
+@@ -20,6 +20,7 @@
+     texture_filtering/y_gradient.frag
+     full_screen_triangle.vert
+     opengl_present.frag
++    opengl_present_sgsr1.frag
+     opengl_present.vert
+     opengl_present_anaglyph.frag
+     opengl_present_interlaced.frag
+--- /dev/null
++++ b/src/video_core/host_shaders/opengl_present_sgsr1.frag
+@@ -0,0 +1,140 @@
++// Copyright (c) 2025, Qualcomm Innovation Center, Inc. All rights reserved.
++// SPDX-License-Identifier: BSD-3-Clause
++//
++// Snapdragon Game Super Resolution 1, with EDGE_DIRECTION the variant of that name, from
++// https://github.com/SnapdragonGameStudios/snapdragon-gsr (sgsr/v1), whose license is in
++// misc/licenses/snapdragon-gsr.txt. Changed for Azahar: it draws a screen of the console, which may be a
++// part of a larger image.
++
++// OpenGL/GLES port for Peel: single-screen sampler, existing present pass,
++// actual source texture dimensions, optional bottom screen and enlargement guard.
++layout(location = 0) in highp vec2 frag_tex_coord;
++layout(location = 0) out vec4 color_out;
++layout(binding = 0) uniform sampler2D color_texture;
++uniform highp vec4 screen_area;
++uniform highp vec4 o_resolution;
++uniform float edge_sharpness;
++uniform bool sgsr_enabled;
++
++// What the picture's edges are looked for in: green
++#define GATHER_COMPONENT 1
++#define EDGE_THRESHOLD (8.0 / 255.0)
++
++vec4 SampleScreen(highp vec2 coord) {
++    return textureLod(color_texture, coord, 0.0);
++}
++vec4 GatherScreen(highp vec2 coord) {
++    return textureGather(color_texture, coord, GATHER_COMPONENT);
++}
++
++mediump float FastLanczos2(mediump float x) {
++    mediump float wA = x - 4.0;
++    mediump float wB = x * wA - wA;
++    wA *= wA;
++    return wB * wA;
++}
++
++// (`data` holds a value that goes beyond what half precision can, at edges that are just above the
++// threshold)
++mediump vec2 WeightY(mediump float dx, mediump float dy, mediump float c, highp vec3 data) {
++    highp float std = data.x;
++#ifdef EDGE_DIRECTION
++    mediump vec2 dir = data.yz;
++
++    mediump float edge_dis = (dx * dir.y) + (dy * dir.x);
++    mediump float x = ((dx * dx) + (dy * dy)) +
++                      ((edge_dis * edge_dis) * ((clamp((c * c) * std, 0.0, 1.0) * 0.7) + -1.0));
++#else
++    mediump float x = ((dx * dx) + (dy * dy)) * 0.55 + clamp(abs(c) * std, 0.0, 1.0);
++#endif
++    mediump float w = FastLanczos2(x);
++    return vec2(w, w * c);
++}
++
++mediump vec2 EdgeDirection(mediump vec4 left, mediump vec4 right) {
++    mediump float RxLz = right.x + (-left.z);
++    mediump float RwLy = right.w + (-left.y);
++    highp vec2 delta = vec2(RxLz + RwLy, RxLz + (-RwLy));
++    highp float length_inv =
++        inversesqrt((delta.x * delta.x + 3.075740e-05) + (delta.y * delta.y));
++    return delta * length_inv;
++}
++
++void main() {
++    mediump vec4 color = vec4(SampleScreen(frag_tex_coord).rgb, 1.0);
++
++    highp vec2 size = vec2(textureSize(color_texture, 0));
++    highp vec2 pixels = (screen_area.zw - screen_area.xy) * size;
++    if (!sgsr_enabled || all(lessThanEqual(o_resolution.xy, pixels * 1.02)) ||
++        any(lessThanEqual(size, vec2(1.0)))) {
++        color_out = color;
++        return;
++    }
++    highp vec2 texel = 1.0 / size;
++    highp vec2 img_coord = (frag_tex_coord * size) + vec2(-0.5, 0.5);
++    highp vec2 img_coord_pixel = floor(img_coord);
++    highp vec2 coord = img_coord_pixel * texel;
++    mediump vec2 pl = img_coord - img_coord_pixel;
++
++    // Four columns and rows are looked at, from one before to two after. Where they are not all the
++    // screen's the picture stays as it is.
++    highp vec2 first = coord + vec2(-1.0, -2.0) * texel;
++    highp vec2 last = coord + vec2(3.0, 2.0) * texel;
++    if (any(lessThan(first, screen_area.xy - 0.01 * texel)) ||
++        any(greaterThan(last, screen_area.zw + 0.01 * texel))) {
++        color_out = color;
++        return;
++    }
++
++    mediump vec4 left = GatherScreen(coord);
++    mediump float center = color[GATHER_COMPONENT];
++    mediump float edge_vote =
++        abs(left.z - left.y) + abs(center - left.y) + abs(center - left.z);
++    if (edge_vote > EDGE_THRESHOLD) {
++        coord.x += texel.x;
++
++        mediump vec4 right = GatherScreen(coord + vec2(texel.x, 0.0));
++        mediump vec4 up_down;
++        up_down.xy = GatherScreen(coord + vec2(0.0, -texel.y)).wz;
++        up_down.zw = GatherScreen(coord + vec2(0.0, texel.y)).yx;
++
++        mediump float mean = (left.y + left.z + right.x + right.w) * 0.25;
++        left -= vec4(mean);
++        right -= vec4(mean);
++        up_down -= vec4(mean);
++        center -= mean;
++
++        mediump float sum = dot(abs(left), vec4(1.0)) + dot(abs(right), vec4(1.0)) +
++                            dot(abs(up_down), vec4(1.0));
++#ifdef EDGE_DIRECTION
++        highp float sum_mean = 1.014185e+01 / sum;
++        highp vec3 data = vec3(sum_mean * sum_mean, EdgeDirection(left, right));
++#else
++        highp vec3 data = vec3(2.181818 / sum, 0.0, 0.0);
++#endif
++
++        mediump vec2 aWY = WeightY(pl.x, pl.y + 1.0, up_down.x, data);
++        aWY += WeightY(pl.x - 1.0, pl.y + 1.0, up_down.y, data);
++        aWY += WeightY(pl.x - 1.0, pl.y - 2.0, up_down.z, data);
++        aWY += WeightY(pl.x, pl.y - 2.0, up_down.w, data);
++        aWY += WeightY(pl.x + 1.0, pl.y - 1.0, left.x, data);
++        aWY += WeightY(pl.x, pl.y - 1.0, left.y, data);
++        aWY += WeightY(pl.x, pl.y, left.z, data);
++        aWY += WeightY(pl.x + 1.0, pl.y, left.w, data);
++        aWY += WeightY(pl.x - 1.0, pl.y - 1.0, right.x, data);
++        aWY += WeightY(pl.x - 2.0, pl.y - 1.0, right.y, data);
++        aWY += WeightY(pl.x - 2.0, pl.y, right.z, data);
++        aWY += WeightY(pl.x - 1.0, pl.y, right.w, data);
++
++        mediump float final_y = aWY.y / aWY.x;
++        mediump float max_y = max(max(left.y, left.z), max(right.x, right.w));
++        mediump float min_y = min(min(left.y, left.z), min(right.x, right.w));
++        mediump float delta_y = clamp(edge_sharpness * final_y, min_y, max_y) - center;
++
++        // Smooth high contrast input
++        delta_y = clamp(delta_y, -23.0 / 255.0, 23.0 / 255.0);
++        color.rgb = clamp(color.rgb + vec3(delta_y), 0.0, 1.0);
++    }
++
++    color_out = color;
++}
+--- a/src/video_core/renderer_opengl/renderer_opengl.cpp
++++ b/src/video_core/renderer_opengl/renderer_opengl.cpp
+@@ -22,6 +22,7 @@
+ 
+ #include "video_core/host_shaders/opengl_present_anaglyph_frag.h"
+ #include "video_core/host_shaders/opengl_present_frag.h"
++#include "video_core/host_shaders/opengl_present_sgsr1_frag.h"
+ #include "video_core/host_shaders/opengl_present_interlaced_frag.h"
+ #include "video_core/host_shaders/opengl_present_vert.h"
+ 
+@@ -548,7 +549,16 @@
+         shader_data += HostShaders::OPENGL_PRESENT_INTERLACED_FRAG;
+     } else {
+         if (Settings::values.pp_shader_name.GetValue() == "None (builtin)") {
+-            shader_data += HostShaders::OPENGL_PRESENT_FRAG;
++            const auto upscaling = Settings::values.screen_upscaling.GetValue();
++            if (upscaling == Settings::ScreenUpscaling::SGSR1 ||
++                upscaling == Settings::ScreenUpscaling::SGSR1Edge) {
++                if (upscaling == Settings::ScreenUpscaling::SGSR1Edge) {
++                    shader_data += "#define EDGE_DIRECTION\n";
++                }
++                shader_data += HostShaders::OPENGL_PRESENT_SGSR1_FRAG;
++            } else {
++                shader_data += HostShaders::OPENGL_PRESENT_FRAG;
++            }
+         } else {
+             std::string shader_text = OpenGL::GetPostProcessingShaderCode(
+                 false, Settings::values.pp_shader_name.GetValue());
+@@ -582,6 +592,9 @@
+     uniform_i_resolution = glGetUniformLocation(shader.handle, "i_resolution");
+     uniform_o_resolution = glGetUniformLocation(shader.handle, "o_resolution");
+     uniform_layer = glGetUniformLocation(shader.handle, "layer");
++    uniform_sgsr_area = glGetUniformLocation(shader.handle, "screen_area");
++    uniform_sgsr_sharpness = glGetUniformLocation(shader.handle, "edge_sharpness");
++    uniform_sgsr_enabled = glGetUniformLocation(shader.handle, "sgsr_enabled");
+     attrib_position = glGetAttribLocation(shader.handle, "vert_position");
+     attrib_tex_coord = glGetAttribLocation(shader.handle, "vert_tex_coord");
+ }
+@@ -717,7 +730,19 @@
+     }
+ 
+     const float scale_factor = GetResolutionScaleFactor().Factor();
+-    const GLuint sampler = samplers[Settings::values.filter_mode.GetValue()].handle;
++    const bool sgsr = uniform_sgsr_enabled >= 0 &&
++                      (&screen_info != &screen_infos[2] ||
++                       Settings::values.screen_upscaling_bottom.GetValue());
++    const GLuint sampler = samplers[sgsr ? 1 : Settings::values.filter_mode.GetValue()].handle;
++    if (uniform_sgsr_enabled >= 0) {
++        glUniform1i(uniform_sgsr_enabled, sgsr);
++        glUniform1f(uniform_sgsr_sharpness,
++                    Settings::values.screen_upscaling_sharpness.GetValue() / 100.0f);
++        glUniform4f(uniform_sgsr_area, std::min(texcoords.top, texcoords.bottom),
++                    std::min(texcoords.left, texcoords.right),
++                    std::max(texcoords.top, texcoords.bottom),
++                    std::max(texcoords.left, texcoords.right));
++    }
+     glUniform4f(uniform_i_resolution, static_cast<float>(screen_info.texture.width * scale_factor),
+                 static_cast<float>(screen_info.texture.height * scale_factor),
+                 1.0f / static_cast<float>(screen_info.texture.width * scale_factor),
+--- a/src/video_core/renderer_opengl/renderer_opengl.h
++++ b/src/video_core/renderer_opengl/renderer_opengl.h
+@@ -119,6 +119,9 @@
+     GLuint uniform_i_resolution;
+     GLuint uniform_o_resolution;
+     GLuint uniform_layer;
++    GLint uniform_sgsr_area = -1;
++    GLint uniform_sgsr_sharpness = -1;
++    GLint uniform_sgsr_enabled = -1;
+ 
+     // Shader attribute input indices
+     GLuint attrib_position;

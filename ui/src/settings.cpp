@@ -538,6 +538,10 @@ namespace banana
 			add(DS_AND_3DS, "3ds", P3, "Resolution, system language and hotkeys for 3DS games in Peel.", "", "settings_3ds", {}, {}, Item::PAGE);
 			add(P3, "3ds", "3D resolution", "The resolution Peel draws at. Higher values can slow games down. Changes apply the next time you launch a game.",
 				menu, "peel_resolution", { "Use existing Peel setting", "1×", "1.5×", "2×" }, { "default", "1", "1.5", "2" });
+			add(P3, "3ds", "Screen upscaling", "SGSR enlarges the completed picture to at least 2x output. Use 1x 3D resolution to reduce rendering work. Image quality and speed vary by game. Applies on the next launch.",
+				menu, "peel_upscaling", { "Use existing Peel setting", "Off", "SGSR 1", "SGSR 1 with edge direction" }, { "default", "off", "sgsr1", "sgsr1_edge" });
+			add(P3, "3ds", "Frame generation", "Zest fills the repeated frames of 30 fps games with generated in-between pictures on the top screen, for smoother motion. It uses extra GPU time, and fast motion or effects can look blurred. Not used while fast-forwarding. Applies on the next launch.",
+				menu, "peel_framegen", { "Off", "On" }, { "off", "on" });
 			add(P3, "3ds", "3DS language", "The emulated 3DS system language. Games that support it can use it the next time they launch.",
 				menu, "peel_language",
 				{ "Use existing Peel setting", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish", "Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese" },

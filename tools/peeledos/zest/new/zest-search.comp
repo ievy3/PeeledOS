@@ -1,0 +1,218 @@
+#version 310 es
+// Zest pass 1: hierarchical motion search. One workgroup = one 8x8 tile of
+// the native 400x240 top screen. Output: one half-displacement per tile.
+// Convention: midpoint(p) = mix(earlier(p - h), later(p + h)); motion is 2h.
+precision highp float;
+precision highp int;
+layout(local_size_x=8, local_size_y=8) in;
+layout(binding=0) uniform highp sampler2D earlier;   // mip 0..2
+layout(binding=1) uniform highp sampler2D later;
+layout(binding=3) uniform highp sampler2D previous;  // final field of the last pair
+layout(binding=0, rgba8) writeonly uniform highp image2D field1;
+uniform int have_previous;
+#ifndef ZERO_BONUS
+#define ZERO_BONUS 0.02
+#endif
+
+#ifndef RANGE2
+// Level-2 search radius in quarter-size pixels. 2 -> after the level-1 and
+// level-0 refinements |h| <= 11 px, i.e. up to +-22 px motion per frame pair
+// (more over time through the previous-field candidate). 3 scored worse:
+// more false matches on repeated textures.
+#define RANGE2 2
+#endif
+#define SIDE (2*RANGE2+1)
+#define WIN (4+2*RANGE2)
+shared float a[WIN*WIN], b[WIN*WIN];
+#if RANGE2 < 2
+#error RANGE2 must be at least 2 (cost[] is reused for 25 local candidates)
+#endif
+shared float cost[SIDE*SIDE];          // also reused for 25 local / 20 level-0 costs
+shared float la[144], lb[144];         // full-size luminance around the tile
+shared int pick;
+shared ivec2 best0, cand[20];
+
+float luminance(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+// Sum of absolute luminance differences over 4x4 taps, `stride` texels
+// apart starting at `origin`, at mip `lod`. Taps that leave the picture on
+// either side are skipped and the sum is rescaled to 16 taps.
+float match(ivec2 origin, int stride, ivec2 h, int lod) {
+    ivec2 size = textureSize(earlier, lod);
+    float sum = 0.0, used = 0.0;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            ivec2 q = origin + ivec2(x, y) * stride;
+            ivec2 qa = q - h, qb = q + h;
+            if (any(lessThan(min(qa, qb), ivec2(0))) ||
+                any(greaterThanEqual(max(qa, qb), size))) continue;
+            sum += abs(luminance(texelFetch(earlier, qa, lod).rgb) -
+                       luminance(texelFetch(later, qb, lod).rgb));
+            used += 1.0;
+        }
+    }
+    return used < 4.0 ? 16.0 : sum * 16.0 / used;
+}
+
+// Same window with bilinear taps, for half-pixel vectors.
+float match_f(ivec2 tile, vec2 h) {
+    vec2 size = vec2(textureSize(earlier, 0));
+    float sum = 0.0, used = 0.0;
+    for (int y = 0; y < 4; ++y) {
+        for (int x = 0; x < 4; ++x) {
+            vec2 q = vec2(tile * 8 - 1 + ivec2(x, y) * 3) + 0.5;
+            vec2 qa = q - h, qb = q + h;
+            if (any(lessThan(min(qa, qb), vec2(0.0))) ||
+                any(greaterThan(max(qa, qb), size))) continue;
+            sum += abs(luminance(textureLod(earlier, qa / size, 0.0).rgb) -
+                       luminance(textureLod(later, qb / size, 0.0).rgb));
+            used += 1.0;
+        }
+    }
+    return used < 4.0 ? 16.0 : sum * 16.0 / used;
+}
+
+vec2 decode(vec4 f) { return (f.xy * 255.0 - 128.0) * 0.25; }
+
+vec4 encode(vec2 h, float c, float bad) {
+    return vec4(clamp(h * (4.0 / 255.0) + 128.0 / 255.0, 0.0, 1.0), clamp(c * 0.25, 0.0, 1.0), bad);
+}
+
+void main() {
+    int lane = int(gl_LocalInvocationIndex);
+    ivec2 tile = ivec2(gl_WorkGroupID.xy);
+
+    // Level 2 (100x60): exhaustive search, luminance shared by all lanes.
+    ivec2 size2 = textureSize(earlier, 2);
+    ivec2 origin2 = tile * 2 - 1 - RANGE2;
+    for (int i = lane; i < WIN*WIN; i += 64) {
+        ivec2 q = origin2 + ivec2(i % WIN, i / WIN);
+        bool inside = all(greaterThanEqual(q, ivec2(0))) && all(lessThan(q, size2));
+        a[i] = inside ? luminance(texelFetch(earlier, q, 2).rgb) : -1.0;
+        b[i] = inside ? luminance(texelFetch(later, q, 2).rgb) : -1.0;
+    }
+    barrier();
+    for (int i = lane; i < SIDE*SIDE; i += 64) {
+        ivec2 h = ivec2(i % SIDE, i / SIDE) - RANGE2;
+        float sum = 0.0, used = 0.0;
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                ivec2 q = ivec2(x, y) + RANGE2;
+                float va = a[(q.y - h.y) * WIN + q.x - h.x];
+                float vb = b[(q.y + h.y) * WIN + q.x + h.x];
+                if (va >= 0.0 && vb >= 0.0) { sum += abs(va - vb); used += 1.0; }
+            }
+        }
+        cost[i] = (used < 4.0 ? 16.0 : sum * 16.0 / used)
+                  + 0.02 * float(abs(h.x) + abs(h.y));
+    }
+    barrier();
+    if (lane == 0) {
+        int w = (SIDE*SIDE) / 2;            // prefer stationary on ties
+        for (int i = 0; i < SIDE*SIDE; ++i)
+            if (cost[i] < cost[w]) w = i;
+        pick = w;
+    }
+    barrier();
+
+    // Level 1 (200x120): +-1 around the level-2 winner. 16x16 px window.
+    ivec2 h1 = (ivec2(pick % SIDE, pick / SIDE) - RANGE2) * 2;
+    if (lane < 9)
+        cost[lane] = match(tile * 4 - 2, 2, h1 + ivec2(lane % 3, lane / 3) - 1, 1);
+    barrier();
+    if (lane == 0) {
+        int w = 4;
+        for (int i = 0; i < 9; ++i)
+            if (cost[i] < cost[w]) w = i;
+        pick = w;
+    }
+    barrier();
+
+    // Level 0 (400x240): +-1 around the level-1 winner. 12x12 px window.
+    ivec2 h0 = (h1 + ivec2(pick % 3, pick / 3) - 1) * 2;
+
+    // Local full-resolution search, |h| <= 2 (motion up to +-4 px, like the
+    // original Zest). Catches fine textures that vanish at quarter size.
+    ivec2 limit0 = textureSize(earlier, 0) - 1;
+    for (int i = lane; i < 144; i += 64) {
+        ivec2 q = clamp(tile * 8 - 2 + ivec2(i % 12, i / 12), ivec2(0), limit0);
+        la[i] = luminance(texelFetch(earlier, q, 0).rgb);
+        lb[i] = luminance(texelFetch(later, q, 0).rgb);
+    }
+    barrier();
+    if (lane < 25) {
+        ivec2 h = ivec2(lane % 5, lane / 5) - 2;
+        float sum = 0.0;
+        for (int y = 0; y < 4; ++y) {
+            for (int x = 0; x < 4; ++x) {
+                ivec2 q = ivec2(x, y) * 2 + 2;
+                sum += abs(la[(q.y - h.y) * 12 + q.x - h.x] - lb[(q.y + h.y) * 12 + q.x + h.x]);
+            }
+        }
+        cost[lane] = sum + 0.003 * float(abs(h.x) + abs(h.y));
+    }
+    barrier();
+    if (lane == 0) {
+        int w = 12;                         // prefer stationary on ties
+        for (int i = 0; i < 25; ++i)
+            if (cost[i] < cost[w]) w = i;
+        pick = w;
+    }
+    barrier();
+    ivec2 hl = ivec2(pick % 5, pick / 5) - 2;
+
+    // Candidates: the coarse result and last pair's vector for this tile,
+    // each refined +-1 px (3DRS-style temporal candidate), the local result
+    // and "no motion". All scored with the same 12x12 px window.
+    ivec2 hp = ivec2(0);
+    if (have_previous != 0)
+        hp = ivec2(round(decode(texelFetch(previous, tile, 0))));
+    // Lanes 0-8: coarse result +-1. Lanes 9-17: temporal candidate +-1
+    // (LITE_TEMPORAL: only lane 13 = the temporal candidate as is).
+    // Lane 18: no motion. Lane 19: local search result.
+    ivec2 h = ivec2(0);
+    bool used = true;
+    if (lane < 18) {
+        int k = lane % 9;
+        h = (lane < 9 ? h0 : hp) + ivec2(k % 3, k / 3) - 1;
+#ifdef LITE_TEMPORAL
+        used = lane < 9 || lane == 13;
+#endif
+    } else if (lane == 19) {
+        h = hl;
+    }
+    if (lane < 20) {
+        float c = 1e9;
+        if (used) c = match(tile * 8 - 1, 3, h, 0) +
+                      (lane == 18 ? -ZERO_BONUS : 0.004 * float(abs(h.x) + abs(h.y)));
+        cost[lane] = c;
+        cand[lane] = h;
+    }
+    barrier();
+    if (lane == 0) {
+        int w = 18;
+        for (int i = 0; i < 20; ++i)
+            if (cost[i] < cost[w]) w = i;
+        best0 = cand[w];
+    }
+    barrier();
+    // Half-pixel step (odd motion in native pixels), bilinear taps.
+    if (lane < 9) {
+#ifdef HALF_AXIS
+        // Cheaper: only the centre and the four axis neighbours.
+        bool half_used = (lane & 1) == 1 || lane == 4;
+#else
+        bool half_used = true;
+#endif
+        vec2 hh = vec2(best0) + (vec2(ivec2(lane % 3, lane / 3)) - 1.0) * 0.5;
+        cost[lane] = half_used ? match_f(tile, hh) : 1e9;
+    }
+    barrier();
+    if (lane == 0) {
+        int w = 4;
+        for (int i = 0; i < 9; ++i)
+            if (cost[i] < cost[w] - 0.02) w = i;
+        vec2 h = vec2(best0) + (vec2(ivec2(w % 3, w / 3)) - 1.0) * 0.5;
+        imageStore(field1, tile, encode(h, cost[w], 0.0));
+    }
+}

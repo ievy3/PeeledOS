@@ -1,0 +1,33 @@
+{
+  "version": "r12-sgsr-zest",
+  "base": "r12",
+  "zest_variant": "new",
+  "core_sha256": "bf12c61851ac0e6809983ca2baff2d8afd453c8cb548896e1d9258fb65163ca7",
+  "frontend_sha256": {
+    "new": "19d867aa55abc41c2dc1cb7f5bf8888bc2d9495a0b1599a77c4df5438fa53351",
+    "original": "e83261bdcee967b15c0fbaf317dfbf905737da559a7ffd7c3e8cb67456d8d5ad"
+  },
+  "shader_cache_version_pin": "b82e1fb660199119d9179f90487cd2f9",
+  "builtin_keyblob": false,
+  "core_build_date": "2026-12-04T17:22:59Z",
+  "core_source_path": "/root/src/peel-sgsr-r12-20261205",
+  "core_patches": [
+    "peel-native-downscale.patch",
+    "peel-box-downscale.patch",
+    "peel-smtiv-kr-ghosting.patch",
+    "sgsr/peel-sgsr.patch"
+  ],
+  "frontend_patches": [
+    "peel-menu-language.patch",
+    "zest/peel-framegen.patch"
+  ],
+  "menu_languages": ["en", "ko"],
+  "menu_language_fallback": "en",
+  "menu_settings": {
+    "peel_upscaling": ["default", "off", "sgsr1", "sgsr1_edge"],
+    "peel_framegen": ["off", "on"]
+  },
+  "launcher_environment": {
+    "PEEL_TOP_FRAMEGEN": "1 when peel_framegen = on, otherwise 0"
+  }
+}
