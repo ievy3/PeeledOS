@@ -15,7 +15,7 @@ mesa_lib=$(realpath -e "$4/usr/lib")
 peel_runtime=$(realpath -e "$5")
 menu_binary=$(realpath -e "$6")
 # peel-runtime.json names the Peel build and its Zest variant; both binaries must match it.
-python3 - "$repo/tools/peeledos/peel-runtime.json" "$peel_runtime" <<'PY'
+python3 - "$repo/tools/peeledos/peel-runtime.json" "$peel_runtime" "$mesa_lib" <<'PY'
 import hashlib
 import json
 from pathlib import Path
@@ -27,6 +27,9 @@ expected = {
     "peel": manifest["frontend_sha256"][manifest["zest_variant"]],
     "azahar_libretro.so": manifest["core_sha256"],
 }
+gallium = Path(sys.argv[3]) / "libgallium-26.3.1.so"
+if hashlib.sha256(gallium.read_bytes()).hexdigest() != manifest["mesa"]["libgallium_sha256"]:
+    raise SystemExit("Peel Mesa digest mismatch")
 for filename, digest in expected.items():
     actual = hashlib.sha256((runtime / filename).read_bytes()).hexdigest()
     if actual != digest:

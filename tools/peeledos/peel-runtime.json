@@ -1,8 +1,8 @@
 {
-  "version": "r13",
-  "base": "r12",
+  "version": "r14",
+  "base": "r13",
   "zest_variant": "light",
-  "core_sha256": "bf12c61851ac0e6809983ca2baff2d8afd453c8cb548896e1d9258fb65163ca7",
+  "core_sha256": "3048dd92e4e52ea3b9858297a14f89994d133b15351611f17c308ba628ce9694",
   "frontend_sha256": {
     "light": "2ce44f9ae6df80672d76d5719eeb32966b13ed0b4a9e6e4516cb07b75471147a",
     "new": "19d867aa55abc41c2dc1cb7f5bf8888bc2d9495a0b1599a77c4df5438fa53351",
@@ -10,25 +10,54 @@
   },
   "shader_cache_version_pin": "b82e1fb660199119d9179f90487cd2f9",
   "builtin_keyblob": false,
-  "core_build_date": "2026-12-04T17:22:59Z",
-  "core_source_path": "/root/src/peel-sgsr-r12-20261205",
+  "core_build_date": "2026-12-05",
+  "core_source_path": "/root/src/perf-r15-1-20261205",
   "core_patches": [
     "peel-native-downscale.patch",
     "peel-box-downscale.patch",
     "peel-smtiv-kr-ghosting.patch",
-    "sgsr/peel-sgsr.patch"
+    "sgsr/peel-sgsr.patch",
+    "r14/r13-to-r14.patch"
   ],
   "frontend_patches": [
     "peel-menu-language.patch",
     "zest/peel-framegen.patch"
   ],
-  "menu_languages": ["en", "ko"],
+  "menu_languages": [
+    "en",
+    "ko"
+  ],
   "menu_language_fallback": "en",
   "menu_settings": {
-    "peel_upscaling": ["default", "off", "sgsr1", "sgsr1_edge"],
-    "peel_framegen": ["off", "on"]
+    "peel_upscaling": [
+      "default",
+      "off",
+      "sgsr1",
+      "sgsr1_edge"
+    ],
+    "peel_framegen": [
+      "off",
+      "on"
+    ]
   },
   "launcher_environment": {
-    "PEEL_TOP_FRAMEGEN": "1 when peel_framegen = on, otherwise 0"
+    "PEEL_TOP_FRAMEGEN": "1 when peel_framegen = on, otherwise 0",
+    "PEEL_GL_STREAM_RING": "1",
+    "PEEL_GL_DIRECT_FS_UNIFORMS": "1",
+    "AZAHAR_GL_HALF_SCALE_TARGETS": "1",
+    "AZAHAR_GL_INVALIDATE_MEMO": "1",
+    "AZAHAR_GL_ASYNC_SHADERS": "2",
+    "PAN_BO_KEEP_MAP": "1",
+    "PAN_BO_CACHE_NO_LABEL": "1",
+    "PAN_GLTHREAD_SAFE": "1",
+    "mesa_glthread": "true"
+  },
+  "mesa": {
+    "libgallium_sha256": "c6c336f0a7018aed4bcfa45818d910021985accd0003a4f5d8cf7c55da3cd661",
+    "patches": [
+      "mesa-26.3.1-panfrost.patch",
+      "r14/mesa-bocache-glthread.patch"
+    ],
+    "build_id": "ac9a46b1d539dd1fe1e8223bb69cac7f90fde5df (kept equal to the v7.9 library so existing shader caches stay valid)"
   }
 }

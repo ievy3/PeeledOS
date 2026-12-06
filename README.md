@@ -1,5 +1,5 @@
 # PeeledOS
-PeeledOS v7.9 bundles **Peel r13** with optional Zest frame generation and SGSR 1 upscaling on RG DS Plus.
+PeeledOS v8.0 bundles **Peel r14** with optional Zest frame generation and SGSR 1 upscaling on RG DS Plus.
 
 Custom firmware for the **Anbernic RG DS Plus**, based on BananaOS 0.6.0.1. PeeledOS brings its own boot animations, a Korean menu option, and the dual-screen **Peel** frontend for Nintendo 3DS games.
 
@@ -15,12 +15,14 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 ## What's new
 
-PeeledOS v7.9 adds two optional picture settings for Peel, both **off** by default:
+Peel r14 updates the OpenGL renderer, shader scheduling and the bundled Panfrost driver. In warm-cache RG DS Plus tests, Ultra Moon at 2x reached 84–85% of real time and Dark Moon at 1x reached 72%. First visits to some Dark Moon scenes still pause.
+
+The two optional picture settings are both **off** by default:
 
 - **Screen upscaling**: SGSR 1 (or SGSR 1 with edge direction) enlarges the finished top-screen picture to at least 2x. With 3D resolution 1x it gives a sharper 2x-sized picture with less rendering work than native 2x; it is not native 2x detail. See [SGSR](tools/peeledos/sgsr/README.md).
 - **Frame generation**: Zest, Peel's own GPU frame interpolation, fills the repeated frames of 30 fps games on the top screen for smoother motion. It does not speed up emulation and uses extra GPU time. See [Zest](tools/peeledos/zest/README.md).
 
-Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r12 changes](tools/peeledos/r12.md)). The BananaOS 0.6.0.1 base, App Store, LZ4 zram, kernel and dedicated Peel Mesa driver remain as in v7.8.
+Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r12 changes](tools/peeledos/r12.md)). The BananaOS 0.6.0.1 base, App Store, LZ4 zram, and kernel remain as in v7.9.
 
 [All releases](https://github.com/ievy3/PeeledOS/releases) · [Earlier v7 builds](https://github.com/ievy3/PeeledOS/blob/v7.5/README.md#whats-new)
 
@@ -28,10 +30,10 @@ Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r
 
 | Starting point | Download |
 | --- | --- |
-| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v7.9/PeeledOS-v7.9-rgds-plus.img.gz) |
-| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v7.9/banana-rgds-plus-0.6.0.1-peeled.v7.9.update.tar) |
+| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v8.0/PeeledOS-v8.0-rgds-plus.img.gz) |
+| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v8.0/banana-rgds-plus-0.6.0.1-peeled.v8.0.update.tar) |
 
-Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v7.9/SHA256SUMS).
+Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v8.0/SHA256SUMS).
 
 ### New card
 
@@ -74,7 +76,7 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
-See the [v7.9 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.9) for firmware validation, [SGSR](tools/peeledos/sgsr/README.md) and [Zest](tools/peeledos/zest/README.md) for the new settings, and [r12 device checks](tools/peeledos/r12.md) for rendering and menu results. The inherited Store checks are in the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7); the original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
+See the [v8.0 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v8.0) for firmware validation, [SGSR](tools/peeledos/sgsr/README.md) and [Zest](tools/peeledos/zest/README.md) for the new settings, and [r12 device checks](tools/peeledos/r12.md) for rendering and menu results. The inherited Store checks are in the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7); the original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
 
 When reporting an issue, include the firmware version, the steps to reproduce it and any relevant files from `banana/logs/`.
 

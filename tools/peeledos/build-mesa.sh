@@ -18,10 +18,11 @@ done
 
 (
     cd "$source"
-    patch="$here/mesa-26.3.1-panfrost.patch"
+    for patch in "$here/mesa-26.3.1-panfrost.patch" "$here/r14/mesa-bocache-glthread.patch"; do
     if ! git apply --reverse --check "$patch" 2>/dev/null; then
         git apply "$patch"
     fi
+    done
 )
 
 meson setup "$work/build" "$source" --cross-file "$cross" \

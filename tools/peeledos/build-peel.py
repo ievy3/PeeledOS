@@ -1,4 +1,4 @@
-"""Build the PeeledOS v7.9 Peel runtime: r12 plus SGSR 1 presentation and Zest frame generation.
+"""Build the PeeledOS v8.0 Peel runtime: r14 plus SGSR 1 presentation and Zest frame generation.
 
 Start from the unpacked Peel r12 source (core/ and peel/) and its rt11 build settings.
 The script applies the r12 patches, the SGSR core patch and the Zest frontend patch,
@@ -80,6 +80,7 @@ def main():
     for name in r12.CORE_PATCHES:
         apply_patch(source / "core", HERE / name)
     apply_patch(source / "core", HERE / "sgsr/peel-sgsr.patch")
+    apply_patch(source / "core", HERE / "r14/r13-to-r14.patch")
     apply_patch(source, HERE / "peel-menu-language.patch")
     apply_patch(source, HERE / "zest/peel-framegen.patch")
 
