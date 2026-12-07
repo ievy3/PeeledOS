@@ -1,5 +1,6 @@
 # PeeledOS
-PeeledOS v8.0 bundles **Peel r14** with optional Zest frame generation and SGSR 1 upscaling on RG DS Plus.
+
+**PeeledOS v8.1** is available as a pre-release for the Anbernic RG DS Plus. It updates the Peel emulator core and the Mesa graphics driver. [Release notes and downloads](https://github.com/ievy3/PeeledOS/releases/tag/v8.1)
 
 Custom firmware for the **Anbernic RG DS Plus**, based on BananaOS 0.6.0.1. PeeledOS brings its own boot animations, a Korean menu option, and the dual-screen **Peel** frontend for Nintendo 3DS games.
 
@@ -15,7 +16,7 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 ## What's new
 
-Peel r14 updates the OpenGL renderer, shader scheduling and the bundled Panfrost driver. In warm-cache RG DS Plus tests, Ultra Moon at 2x reached 84–85% of real time and Dark Moon at 1x reached 72%. First visits to some Dark Moon scenes still pause.
+The new core fixes a crash on the first race in Mario Kart 7. On the handheld, all four runs with the installed runtime completed the race. In the tested Luigi’s Mansion: Dark Moon valley scene at 1x, the updated Mesa driver improved emulation speed by about 4.7 percentage points in a same-day comparison. Pokémon Ultra Moon at 2x averaged 83.8% of full speed. First visits to new areas can still pause while shaders compile.
 
 The two optional picture settings are both **off** by default:
 
@@ -30,16 +31,17 @@ Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r
 
 | Starting point | Download |
 | --- | --- |
-| A fresh RG DS Plus microSD card | [SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v8.0/PeeledOS-v8.0-rgds-plus.img.gz) |
-| An existing RG DS Plus BananaOS or PeeledOS card | [Update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v8.0/banana-rgds-plus-0.6.0.1-peeled.v8.0.update.tar) |
+| A fresh RG DS Plus microSD card | Start with the [v8.0 SD card image (.img.gz)](https://github.com/ievy3/PeeledOS/releases/download/v8.0/PeeledOS-v8.0-rgds-plus.img.gz), then apply the v8.1 update. |
+| An existing RG DS Plus BananaOS or PeeledOS card | [v8.1 update archive (.update.tar)](https://github.com/ievy3/PeeledOS/releases/download/v8.1/banana-rgds-plus-0.6.0.1-peeled.v8.1.update.tar) |
 
-Verify your download against [SHA256SUMS](https://github.com/ievy3/PeeledOS/releases/download/v8.0/SHA256SUMS).
+Verify the update against the [v8.1 checksums](https://github.com/ievy3/PeeledOS/releases/download/v8.1/SHA256SUMS) or the card image against the [v8.0 checksums](https://github.com/ievy3/PeeledOS/releases/download/v8.0/SHA256SUMS).
 
 ### New card
 
 1. Write the `.img.gz` image to a microSD card using a disk imager that supports compressed images. Writing it erases the selected card.
 2. Insert the card in the RG DS Plus and turn it on.
 3. Follow first-boot setup. The system creates a data partition for games, saves and settings.
+4. Open **Settings → System → Updates**, enable **Test versions** and select **Check for updates** to install v8.1.
 
 ### Update an existing card
 
@@ -76,13 +78,15 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
+The v8.1 runtime was tested on hardware. The final update archive differs from the boot-tested package in its version string and runtime manifest and has yet to be boot-tested separately. See the [v8.1 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v8.1) for measurements and known issues.
+
 See the [v8.0 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v8.0) for firmware validation, [SGSR](tools/peeledos/sgsr/README.md) and [Zest](tools/peeledos/zest/README.md) for the new settings, and [r12 device checks](tools/peeledos/r12.md) for rendering and menu results. The inherited Store checks are in the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7); the original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
 
 When reporting an issue, include the firmware version, the steps to reproduce it and any relevant files from `banana/logs/`.
 
 ## Build
 
-Use Linux and a Buildroot-compatible toolchain. `make rgds-plus` builds the base image. The installer adds Mesa and Peel through the [RG DS Plus packaging instructions](tools/peeledos/README.md).
+Use Linux and a Buildroot-compatible toolchain. `make rgds-plus` builds the base image. The installer adds Mesa and Peel through the [RG DS Plus packaging instructions](tools/peeledos/README.md). For the v8.1 core and driver, see the [v8.1 patch notes](tools/peeledos/v8.1/README.md) and the build instructions in the [v8.1 source archive](https://github.com/ievy3/PeeledOS/releases/download/v8.1/peel-8.1-source.tar.gz).
 
 ```sh
 make rgds-plus  # Base SD image and update archive
