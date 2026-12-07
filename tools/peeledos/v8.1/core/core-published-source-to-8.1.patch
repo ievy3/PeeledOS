@@ -1,0 +1,3595 @@
+diff -ruN -x '*.orig' -x '*.rej' a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libretro/emu_window/libretro_window.cpp
+--- a/src/citra_libretro/emu_window/libretro_window.cpp	2026-12-05 04:09:52.000000000 +0000
++++ b/src/citra_libretro/emu_window/libretro_window.cpp	2026-12-07 05:15:43.136640721 +0000
+@@ -18,6 +18,7 @@
+ #include "common/settings.h"
+ #include "core/3ds.h"
+ #ifdef ENABLE_OPENGL
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_state.h"
+ #endif
+ #include "video_core/gl_render_thread.h"
+@@ -67,12 +68,48 @@
+ }
+ #endif
+ 
++#ifdef ENABLE_OPENGL
++/// The window PEEL_GL_SKIP_UNCHANGED_PRESENT's hooks ask (there is one)
++static EmuWindow_LibRetro* present_window = nullptr;
++#endif
++
+ EmuWindow_LibRetro::EmuWindow_LibRetro() {
+     strict_context_required = true;
+     window_info.type = Frontend::WindowSystemType::LibRetro;
++#ifdef ENABLE_OPENGL
++    present_window = this;
++    OpenGL::PresentSkip::hooks.will_show = [] {
++        return present_window && !present_window->suppressPresentation;
++    };
++    OpenGL::PresentSkip::hooks.repeat = [] {
++        return present_window && present_window->RepeatFrame();
++    };
++#endif
+ }
+ 
+-EmuWindow_LibRetro::~EmuWindow_LibRetro() {}
++EmuWindow_LibRetro::~EmuWindow_LibRetro() {
++#ifdef ENABLE_OPENGL
++    if (present_window == this) {
++        present_window = nullptr;
++        OpenGL::PresentSkip::hooks = {};
++    }
++#endif
++}
++
++bool EmuWindow_LibRetro::RepeatFrame() {
++    // Not while nothing is shown (a savestate's drain loop), where the frontend cannot, and
++    // not where a cursor is drawn over the frame, now or on the one handed over last
++    if (suppressPresentation || !LibRetro::CanDupe() || cursorDrawn) {
++        return false;
++    }
++    if (enableEmulatedPointer && tracker && tracker->GetCursorInfo().visible) {
++        return false;
++    }
++    submittedFrame = true;
++    LibRetro::UploadVideoFrame(nullptr, static_cast<unsigned>(width),
++                               static_cast<unsigned>(height), 0);
++    return true;
++}
+ 
+ void EmuWindow_LibRetro::SwapBuffers() {
+     if (suppressPresentation)
+@@ -85,6 +122,9 @@
+         const bool own_thread = VideoCore::GlRenderThread::Active();
+         auto current_state = OpenGL::OpenGLState::GetCurState();
+         ResetGLState();
++        if (OpenGL::PresentSkip::SkipUnchanged()) {
++            cursorDrawn = enableEmulatedPointer && tracker && tracker->GetCursorInfo().visible;
++        }
+         if (enableEmulatedPointer && tracker) {
+             tracker->Render(width, height);
+         }
+diff -ruN -x '*.orig' -x '*.rej' a/src/citra_libretro/emu_window/libretro_window.h b/src/citra_libretro/emu_window/libretro_window.h
+--- a/src/citra_libretro/emu_window/libretro_window.h	2026-12-01 22:51:09.000000000 +0000
++++ b/src/citra_libretro/emu_window/libretro_window.h	2026-12-07 05:15:43.136786654 +0000
+@@ -57,6 +57,11 @@
+     /// When true, SwapBuffers() is suppressed (used during savestate drain loops)
+     bool suppressPresentation = false;
+ 
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT: has the frontend show the frame it was handed last once
++    /// more (a dupe), where it can and that is what it would be shown. See
++    /// OpenGL::PresentSkip::FrontendHooks.
++    bool RepeatFrame();
++
+     /// Get cursor state for rendering a touch crosshair on the bottom screen.
+     CursorInfo GetCursorInfo() const override;
+ 
+@@ -69,6 +74,9 @@
+ 
+     bool submittedFrame = false;
+ 
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT: a cursor was drawn over the frame handed over last
++    bool cursorDrawn = false;
++
+     // Hack to ensure stuff runs on the main thread
+     bool doCleanFrame = false;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/citra_libretro/environment.cpp b/src/citra_libretro/environment.cpp
+--- a/src/citra_libretro/environment.cpp	2026-12-03 13:59:21.000000000 +0000
++++ b/src/citra_libretro/environment.cpp	2026-12-07 05:15:43.137036015 +0000
+@@ -276,6 +276,14 @@
+     return framebuffer_cb ? framebuffer_cb() : 0;
+ }
+ 
++bool CanDupe() {
++    static const bool can = [] {
++        bool asked = false;
++        return environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &asked) && asked;
++    }();
++    return can;
++}
++
+ }; // namespace LibRetro
+ 
+ void retro_get_system_info(struct retro_system_info* info) {
+diff -ruN -x '*.orig' -x '*.rej' a/src/citra_libretro/environment.h b/src/citra_libretro/environment.h
+--- a/src/citra_libretro/environment.h	2026-12-03 13:59:21.000000000 +0000
++++ b/src/citra_libretro/environment.h	2026-12-07 05:15:43.137170848 +0000
+@@ -110,6 +110,9 @@
+ /// Returns the current framebuffer.
+ uintptr_t GetFramebuffer();
+ 
++/// Whether the frontend takes a frame with no data as "show the last one once more"
++bool CanDupe();
++
+ /// Sets the callback used by GetFramebuffer().
+ void SetFramebufferCallback(retro_hw_get_current_framebuffer_t cb);
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp	2026-12-06 03:03:11.194132050 +0000
++++ b/src/core/memory.cpp	2026-12-07 05:15:36.205857940 +0000
+@@ -479,9 +479,13 @@
+             const u64 mask = CellMask(first, end);
+             if ((written_cells[*page] & mask) != mask) {
+                 written_cells[*page] |= mask;
++                written_note_changes++;
+             }
+         }
+     }
++    /// Decoder thread: counts what NoteGpuWritten newly notes (cells, pages), for
++    /// AZAHAR_GL_INVALIDATE_MEMO_CHECK
++    u64 written_note_changes{};
+     /// Whether a read on pages that queued commands write touches nothing they write and
+     /// nothing a surface covers: the game's own data that shares a page with a framebuffer
+     /// (Pokemon Ultra Moon reads a word 272 bytes in front of its top screen buffer every
+@@ -557,6 +561,8 @@
+     /// decoder, anew every WRITTEN_NOTED_EVERY VBlanks, when note_written_anew is set.
+     std::vector<u64> gpu_wrote;
+     std::atomic<bool> note_written_anew{false};
++    /// See MemorySystem::GpuNoteGeneration
++    std::atomic<u64> note_generation{0};
+     u64 next_note_written{};
+     static constexpr u64 WRITTEN_NOTED_EVERY = 120;
+     /// Memory is used again for something else: a page the game writes, and that the emulated GPU
+@@ -812,6 +818,9 @@
+                 continue;
+             }
+             reference_noted[*page] |= bit;
++            if (bit == 2) {
++                written_note_changes++;
++            }
+             std::scoped_lock lock{reference_mutex};
+             (bit == 1   ? new_references
+              : bit == 2 ? new_written
+@@ -2268,7 +2277,17 @@
+ }
+ 
+ void MemorySystem::TrackGpuReferences(bool track) {
+-    impl->track_references.store(track);
++    if (impl->track_references.exchange(track) != track) {
++        impl->note_generation.fetch_add(1, std::memory_order_release);
++    }
++}
++
++u64 MemorySystem::GpuNoteGeneration() const {
++    return impl->note_generation.load(std::memory_order_acquire);
++}
++
++u64 MemorySystem::GpuWrittenNoteChanges() const {
++    return impl->written_note_changes;
+ }
+ 
+ void MemorySystem::NoteGpuReference(PAddr addr, u32 size, GpuReference kind) {
+@@ -2288,6 +2307,7 @@
+             noted &= static_cast<u8>(~2);
+         }
+         impl->noted_stretches.fill({});
++        impl->note_generation.fetch_add(1, std::memory_order_release);
+     }
+     if (impl->has_forgotten.load(std::memory_order_relaxed)) [[unlikely]] {
+         // Pages the emulation thread has forgotten (see FORGET_AFTER): noted anew the next
+@@ -2303,6 +2323,7 @@
+         }
+         // (A stretch found in this table is taken as noted)
+         impl->noted_stretches.fill({});
++        impl->note_generation.fetch_add(1, std::memory_order_release);
+     }
+ }
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/core/memory.h b/src/core/memory.h
+--- a/src/core/memory.h	2026-12-06 03:03:11.194938999 +0000
++++ b/src/core/memory.h	2026-12-07 05:15:36.213702926 +0000
+@@ -788,6 +788,12 @@
+     /// Decoder thread: whether what it is on is a transfer or copy, and not a command list.
+     /// What is noted as read is armed again only for commands of that kind.
+     void SetGpuReader(bool transfer);
++    /// Counts up whenever what NoteGpuWritten finds already noted may have been taken back
++    /// (the written marks cleared, the table of noted stretches emptied, the noting switched
++    /// on or off): a NoteGpuWritten of a stretch noted under the same count does nothing new
++    u64 GpuNoteGeneration() const;
++    /// Decoder thread: how many times NoteGpuWritten noted something new (for a check)
++    u64 GpuWrittenNoteChanges() const;
+     /// At a hand-over. `for_list`, `for_transfer`: what is being handed over (a fill reads
+     /// nothing). `queued_before` is the number of the last command handed over before this
+     /// one and `done` that of the last the decoder has finished. `source_addr`, `source_size`:
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/gl_render_thread.cpp b/src/video_core/gl_render_thread.cpp
+--- a/src/video_core/gl_render_thread.cpp	2026-12-02 12:57:34.000000000 +0000
++++ b/src/video_core/gl_render_thread.cpp	2026-12-07 05:15:43.257912040 +0000
+@@ -4,6 +4,8 @@
+ 
+ #include <atomic>
+ #include <cstdlib>
++#include <mutex>
++#include <unordered_map>
+ #include "common/logging/log.h"
+ #include "common/thread.h"
+ #include "video_core/gl_render_thread.h"
+@@ -71,7 +73,10 @@
+ EglContext worker_context{};
+ EglSurface worker_surface{};
+ /// (One compiler thread at a time)
+-EglSurface lone_surface{};
++// One small surface per compiler context (with several compiler threads, a surface can be current
++// on one context only)
++std::mutex lone_mutex;
++std::unordered_map<EglContext, EglSurface> lone_surfaces;
+ #endif
+ 
+ std::atomic<bool> active{false};
+@@ -206,12 +211,22 @@
+         return nullptr;
+     }
+     if (!egl.MakeCurrent(share_display, nullptr, nullptr, context)) {
+-        if (share_config && !lone_surface) {
++        EglSurface lone_surface{};
++        if (share_config) {
+             const int attributes[] = {EGL_WIDTH_, 16, EGL_HEIGHT_, 16, EGL_NONE_};
+             lone_surface = egl.CreatePbufferSurface(share_display, share_config, attributes);
+         }
++        if (lone_surface) {
++            std::scoped_lock lock{lone_mutex};
++            lone_surfaces[context] = lone_surface;
++        }
+         if (!lone_surface ||
+             !egl.MakeCurrent(share_display, lone_surface, lone_surface, context)) {
++            if (lone_surface) {
++                std::scoped_lock lock{lone_mutex};
++                lone_surfaces.erase(context);
++                egl.DestroySurface(share_display, lone_surface);
++            }
+             LOG_ERROR(Render_OpenGL, "Compiler thread: context cannot be made current, EGL "
+                                      "error {:#x}",
+                       egl.GetError());
+@@ -231,9 +246,12 @@
+         return;
+     }
+     egl.MakeCurrent(share_display, nullptr, nullptr, nullptr);
+-    if (lone_surface) {
+-        egl.DestroySurface(share_display, lone_surface);
+-        lone_surface = nullptr;
++    {
++        std::scoped_lock lock{lone_mutex};
++        if (const auto it = lone_surfaces.find(context); it != lone_surfaces.end()) {
++            egl.DestroySurface(share_display, it->second);
++            lone_surfaces.erase(it);
++        }
+     }
+     egl.DestroyContext(share_display, context);
+ #endif
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/gpu.cpp b/src/video_core/gpu.cpp
+--- a/src/video_core/gpu.cpp	2026-12-03 12:50:31.000000000 +0000
++++ b/src/video_core/gpu.cpp	2026-12-07 05:15:43.246280718 +0000
+@@ -609,6 +609,13 @@
+         // Whether the list's draws were followed, so that only the pages they read of those
+         // the game keeps writing are copied for it (below)
+         bool draws_followed = false;
++        // What the list's draws write (its render targets): closed to the game from the
++        // hand-over on, as what a fill, a transfer or a copy writes. Left open, the game could
++        // write there before the decoder has drawn (it was told the list was done), and a
++        // surface the list makes would later be written back over what the game put there
++        // (Mario Kart 7: its heap, in a render target it had given back).
++        std::vector<std::pair<PAddr, u32>> list_targets;
++        bool list_targets_unknown = false;
+         if (command.id == CommandId::SubmitCmdList) {
+             const auto& list = command.submit_gpu_cmdlist;
+             const auto address = VirtualToPhysicalAddress(list.address, list.size);
+@@ -648,18 +655,29 @@
+                     if (!Pica::PicaCore::TakeCalledLists(impl->memory, item.list_copy.data(),
+                                                          list_size, readable, impl->list_scan,
+                                                          draws_followed, item.called_lists,
+-                                                         item.called_bytes)) {
++                                                         item.called_bytes, list_targets,
++                                                         list_targets_unknown)) {
+                         // Too many to take along: the game goes on when they are decoded
+                         may_tell_early = false;
+                         impl->called_not_all++;
+-                        // (And the draws behind them were not seen)
++                        // (And the draws behind them were not seen, nor the framebuffer
++                        // registers written there)
+                         draws_followed = false;
+                         impl->list_scan_draws_known = false;
++                        impl->list_scan.targets_known = false;
++                        impl->list_scan.targets_rewritten = 0;
+                     }
+                     if (draws_followed) {
+                         impl->memory.NoteDrawsFollowed(
+                             std::exchange(impl->list_scan.draws_followed, 0));
+                     }
++                    if (list_targets_unknown) {
++                        // Where it draws is not known: the game goes on when it is decoded
++                        if (may_tell_early) {
++                            impl->early_skipped_targets++;
++                        }
++                        may_tell_early = false;
++                    }
+                     impl->called_take_ns +=
+                         static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                              std::chrono::steady_clock::now() - take_start)
+@@ -673,18 +691,29 @@
+                         std::max(item.called_bytes.size(), impl->called_bytes_room * 15 / 16);
+                 } else {
+                     impl->list_scan_draws_known = false;
++                    impl->list_scan.targets_known = false;
++                    impl->list_scan.targets_rewritten = 0;
+                 }
+             } else {
+                 may_tell_early = false;
+                 impl->list_scan_draws_known = false;
++                impl->list_scan.targets_known = false;
++                impl->list_scan.targets_rewritten = 0;
+             }
+         } else if (command.id != CommandId::MemoryFill) {
+             pace_target = PaceTargetOf(command);
+         }
+-        impl->memory.ArmGpuReferences(command.id == CommandId::SubmitCmdList, is_transfer,
+-                                      impl->queued_seq, impl->done_seq.load(), source_addr,
+-                                      source_size, written, draws_followed, item.snapshot_pages,
+-                                      item.snapshot_bytes);
++        if (command.id == CommandId::SubmitCmdList) {
++            impl->memory.ArmGpuReferences(true, is_transfer, impl->queued_seq,
++                                          impl->done_seq.load(), source_addr, source_size,
++                                          list_targets, draws_followed, item.snapshot_pages,
++                                          item.snapshot_bytes);
++        } else {
++            impl->memory.ArmGpuReferences(false, is_transfer, impl->queued_seq,
++                                          impl->done_seq.load(), source_addr, source_size,
++                                          written, draws_followed, item.snapshot_pages,
++                                          item.snapshot_bytes);
++        }
+     }
+     std::vector<Impl::RaisedInterrupt> tell;
+     {
+@@ -1025,6 +1054,7 @@
+     const u64 called_taken_bytes = std::exchange(impl->called_taken_bytes, 0);
+     const u64 called_not_all = std::exchange(impl->called_not_all, 0);
+     const u64 called_take_ns = std::exchange(impl->called_take_ns, 0);
++    const u64 early_skipped_targets = std::exchange(impl->early_skipped_targets, 0);
+     waits += fmt::format("; following the lists' jumps at hand-over {:.3f} ms a vblank",
+                          static_cast<double>(called_take_ns) / 1e6 / REPORT_VBLANKS);
+     if (called_taken != 0 || called.past_the_copies != 0 || called.another_list != 0) {
+@@ -1037,6 +1067,18 @@
+                              called_not_all, called.rewritten, called.from_copy,
+                              called.past_the_copies, called.another_list);
+     }
++    // (With the stats on: PEEL_GL_STREAM_STATS=1 or AZAHAR_GL_PASS_STATS)
++    static const bool targets_stats = [] {
++        const char* const stream = std::getenv("PEEL_GL_STREAM_STATS");
++        const char* const pass = std::getenv("AZAHAR_GL_PASS_STATS");
++        return (stream != nullptr && stream[0] == '1') ||
++               (pass != nullptr && pass[0] != '\0' && pass[0] != '0');
++    }();
++    if (targets_stats) {
++        waits += fmt::format("; {} lists handed over not told done early for want of knowing "
++                             "where they draw",
++                             early_skipped_targets);
++    }
+     waits += work_rules->TakeLeftOutText(REPORT_VBLANKS);
+     if (gl_host) {
+         waits += fmt::format("; {:.1f} calls a vblank went to the OpenGL thread",
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/gpu_impl.h b/src/video_core/gpu_impl.h
+--- a/src/video_core/gpu_impl.h	2026-12-02 12:39:14.000000000 +0000
++++ b/src/video_core/gpu_impl.h	2026-12-07 05:15:43.247155838 +0000
+@@ -165,6 +165,9 @@
+     u64 called_taken_bytes{};
+     /// Hand-overs where not all lists jumped to could be taken, and the time the taking took
+     u64 called_not_all{};
++    /// Lists not told done early only because where they draw was not known (see
++    /// Pica::PicaCore::TakeCalledLists)
++    u64 early_skipped_targets{};
+     u64 called_take_ns{};
+     /// The most lists and bytes a hand-over took along lately: room is made for as many at
+     /// once, and the buffers of a command do not grow a dozen times
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/pica/pica_core.cpp b/src/video_core/pica/pica_core.cpp
+--- a/src/video_core/pica/pica_core.cpp	2026-12-01 23:13:09.000000000 +0000
++++ b/src/video_core/pica/pica_core.cpp	2026-12-07 05:15:43.247598745 +0000
+@@ -4107,6 +4107,11 @@
+     slots[PICA_REG_INDEX(pipeline.command_buffer.size[0]) + 1] = State::Size1;
+     slots[PICA_REG_INDEX(pipeline.command_buffer.addr[0])] = State::Addr0;
+     slots[PICA_REG_INDEX(pipeline.command_buffer.addr[0]) + 1] = State::Addr1;
++    slots[PICA_REG_INDEX(framebuffer.framebuffer.depth_format)] = State::FbDepthFormat;
++    slots[PICA_REG_INDEX(framebuffer.framebuffer.color_format)] = State::FbColorFormat;
++    slots[PICA_REG_INDEX(framebuffer.framebuffer.depth_buffer_address)] = State::FbDepthAddr;
++    slots[PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address)] = State::FbColorAddr;
++    slots[PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address) + 1] = State::FbDims;
+     slots[PICA_REG_INDEX(pipeline.command_buffer.trigger[0])] = SCAN_JUMP;
+     slots[PICA_REG_INDEX(pipeline.command_buffer.trigger[0]) + 1] = SCAN_JUMP + 1;
+     for (u32 i = 0; i < State::VERTEX_REGS; i++) {
+@@ -4115,11 +4120,35 @@
+     return slots;
+ }();
+ 
++static_assert(PICA_REG_INDEX(framebuffer.framebuffer.depth_format) + 1 ==
++              PICA_REG_INDEX(framebuffer.framebuffer.color_format));
++static_assert(PICA_REG_INDEX(framebuffer.framebuffer.depth_buffer_address) + 1 ==
++              PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address));
++
++/// The registers that draw: the two that start a draw, and the three a vertex of the
++/// immediate mode is given by (one may draw a primitive)
++constexpr bool IsDrawTrigger(u32 reg) {
++    return reg == PICA_REG_INDEX(pipeline.trigger_draw) ||
++           reg == PICA_REG_INDEX(pipeline.trigger_draw_indexed) ||
++           (reg >= PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]) &&
++            reg <= PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[2]));
++}
++static_assert(PICA_REG_INDEX(pipeline.trigger_draw) + 1 ==
++              PICA_REG_INDEX(pipeline.trigger_draw_indexed));
++constexpr bool RunHasDrawTrigger(u32 low, u32 high) {
++    return (low <= PICA_REG_INDEX(pipeline.trigger_draw_indexed) &&
++            high >= PICA_REG_INDEX(pipeline.trigger_draw)) ||
++           (low <= PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[2]) &&
++            high >= PICA_REG_INDEX(pipeline.vs_default_attributes_setup.set_value[0]));
++}
++
+ /// Whether any of the registers `low` to `high` is one TakeCalledLists has to do with
+ constexpr bool RunHasScanSlot(u32 low, u32 high) {
+     const auto has = [low, high](u32 reg) { return low <= reg && reg <= high; };
+     return has(PICA_REG_INDEX(irq_request)) || has(PICA_REG_INDEX(irq_compare)) ||
+            has(PICA_REG_INDEX(irq_autostop)) ||
++           (low <= PICA_REG_INDEX(framebuffer.framebuffer.color_buffer_address) + 1 &&
++            high >= PICA_REG_INDEX(framebuffer.framebuffer.depth_format)) ||
+            (low <= PICA_REG_INDEX(pipeline.command_buffer.trigger[0]) + 1 &&
+             high >= PICA_REG_INDEX(pipeline.command_buffer.size[0]));
+ }
+@@ -4211,7 +4240,9 @@
+ 
+ bool PicaCore::TakeCalledLists(Memory::MemorySystem& memory, const u8* bytes, u32 size,
+                                u32 readable, ListScanState& state, bool follow_draws,
+-                               std::vector<CalledListCopy>& lists, std::vector<u8>& taken) {
++                               std::vector<CalledListCopy>& lists, std::vector<u8>& taken,
++                               std::vector<std::pair<PAddr, u32>>& targets,
++                               bool& targets_unknown) {
+     // More than any game's frame has (Kirby: Planet Robobot jumps some 3000 times a frame).
+     // A list that jumps to itself would go on for ever.
+     constexpr std::size_t MOST_LISTS = 32768;
+@@ -4234,8 +4265,56 @@
+     u32 taken_in_memory = 0;
+     u32 taken_bytes = 0;
+ 
++    // What a draw writes: the color buffer and the depth buffer the registers name now (also
++    // where writing to them is masked off: more is closed to the game than is written then,
++    // which costs it a wait at most)
++    constexpr std::size_t MOST_TARGETS = 16;
++    const auto add_target = [&](PAddr addr, u32 bytes) {
++        if (addr == 0 || bytes == 0) {
++            return;
++        }
++        for (const auto& [at, length] : targets) {
++            if (at == addr && length >= bytes) {
++                return;
++            }
++        }
++        if (targets.size() >= MOST_TARGETS) {
++            targets_unknown = true;
++            return;
++        }
++        targets.emplace_back(addr, bytes);
++    };
++    const auto note_draw = [&] {
++        if (!state.targets_known) {
++            targets_unknown = true;
++            return;
++        }
++        const u32 dims = state.regs[ListScanState::FbDims];
++        const u32 pixels = (dims & 0x7FF) * (((dims >> 12) & 0x3FF) + 1);
++        // Bytes per pixel as FramebufferRegs::BytesPerColorPixel and BytesPerDepthPixel say,
++        // and four for a value they do not know
++        const u32 color_format = (state.regs[ListScanState::FbColorFormat] >> 16) & 7;
++        const u32 color_bytes = color_format == 0 ? 4 : color_format == 1 ? 3 : color_format <= 4 ? 2 : 4;
++        const u32 depth_format = state.regs[ListScanState::FbDepthFormat] & 3;
++        const u32 depth_bytes = depth_format == 0 ? 2 : depth_format == 2 ? 3 : 4;
++        const PAddr color_addr = 8 * (state.regs[ListScanState::FbColorAddr] & 0x0FFFFFFF);
++        if (color_addr == 0) {
++            // No colour buffer named: not known where the draw writes
++            targets_unknown = true;
++            return;
++        }
++        add_target(color_addr, pixels * color_bytes);
++        add_target(8 * (state.regs[ListScanState::FbDepthAddr] & 0x0FFFFFFF), pixels * depth_bytes);
++    };
++
+     const auto handle = [&](u32 id, u32 value, u32 mask) {
+         const s8 slot = SCAN_SLOTS[id];
++        if (IsDrawTrigger(id)) {
++            note_draw();
++            if (slot < 0 || !follow_draws) {
++                return;
++            }
++        }
+         if (slot >= SCAN_VERTEX) {
+             // Where a draw's vertices and indices are, and the draw itself
+             const u32 write_mask = ExpandBitsToBytes[mask];
+@@ -4252,6 +4331,14 @@
+         if (slot < SCAN_JUMP) {
+             const u32 write_mask = ExpandBitsToBytes[mask];
+             state.regs[slot] = (state.regs[slot] & ~write_mask) | (value & write_mask);
++            if (static_cast<u32>(slot) >= ListScanState::FbDepthFormat &&
++                static_cast<u32>(slot) <= ListScanState::FbDims && !state.targets_known) {
++                // Known again once a list has written all of them (whole)
++                if (write_mask == 0xFFFFFFFF) {
++                    state.targets_rewritten |= 1u << (slot - ListScanState::FbDepthFormat);
++                }
++                state.targets_known = state.targets_rewritten == 0x1F;
++            }
+             // The interrupt a list ends with: the decoder stops there
+             stop = static_cast<u32>(slot) == ListScanState::IrqRequest &&
+                    any_byte_match(state.regs[ListScanState::IrqRequest],
+@@ -4307,7 +4394,8 @@
+         const u32 id = header.cmd_id;
+         const u32 count = header.extra_data_length;
+         const s8 own_slot = id < RegsInternal::NUM_REGS ? SCAN_SLOTS[id] : s8{-1};
+-        const bool followed = own_slot >= 0 && (own_slot < SCAN_VERTEX || follow_draws);
++        const bool followed =
++            (own_slot >= 0 && (own_slot < SCAN_VERTEX || follow_draws)) || IsDrawTrigger(id);
+         if (followed) [[unlikely]] {
+             handle(id, value, header.parameter_mask);
+             if (stop) {
+@@ -4349,21 +4437,35 @@
+         // The registers after it, one after the other. Those followed are picked out first:
+         // a jump among them moves the walk, and the rest are still the old list's.
+         if (!RunHasScanSlot(id + 1, id + have) &&
+-            !(follow_draws && RunHasVertexSlot(id + 1, id + have))) [[likely]] {
++            !(follow_draws && RunHasVertexSlot(id + 1, id + have)) &&
++            !RunHasDrawTrigger(id + 1, id + have)) [[likely]] {
+             continue;
+         }
+         // (No more of them than there are places in SCAN_SLOTS)
+         std::array<std::pair<u32, u32>, 64> found;
+         u32 found_count = 0;
++        bool found_all = true;
+         for (u32 i = 0; i < have && id + 1 + i < RegsInternal::NUM_REGS; i++) {
+             const s8 slot = SCAN_SLOTS[id + 1 + i];
+-            if (slot >= 0 && (slot < SCAN_VERTEX || follow_draws) && found_count < found.size()) {
+-                found[found_count++] = {id + 1 + i, head[first + i]};
++            if ((slot >= 0 && (slot < SCAN_VERTEX || follow_draws)) ||
++                IsDrawTrigger(id + 1 + i)) {
++                if (found_count < found.size()) {
++                    found[found_count++] = {id + 1 + i, head[first + i]};
++                } else {
++                    found_all = false;
++                }
+             }
+         }
+         for (u32 i = 0; i < found_count && !stop; i++) {
+             handle(found[i].first, found[i].second, header.parameter_mask);
+         }
++        if (!found_all) [[unlikely]] {
++            // Some were left out: a draw or a framebuffer register among them was not seen,
++            // and where draws write is not known until the lists have written them all again
++            targets_unknown = true;
++            state.targets_known = false;
++            state.targets_rewritten = 0;
++        }
+     }
+     // Whatever the decoder reads behind the last list is in the buffer: also where a list
+     // ends with the memory it is in, and nothing could be taken of what follows
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/pica/pica_core.h b/src/video_core/pica/pica_core.h
+--- a/src/video_core/pica/pica_core.h	2026-12-01 22:51:09.000000000 +0000
++++ b/src/video_core/pica/pica_core.h	2026-12-07 05:15:43.248647188 +0000
+@@ -190,8 +190,27 @@
+     /// and where it jumps to: followed at hand-over, when the registers themselves are still
+     /// those of whatever the decoder is at
+     struct ListScanState {
+-        enum : u32 { IrqRequest, IrqCompare, IrqAutostop, Size0, Size1, Addr0, Addr1, Count };
++        enum : u32 {
++            IrqRequest,
++            IrqCompare,
++            IrqAutostop,
++            Size0,
++            Size1,
++            Addr0,
++            Addr1,
++            // Where draws write: the framebuffer's formats, addresses and size
++            FbDepthFormat,
++            FbColorFormat,
++            FbDepthAddr,
++            FbColorAddr,
++            FbDims,
++            Count
++        };
+         std::array<u32, Count> regs{};
++        /// Whether the framebuffer registers above are as the lists before leave them: not
++        /// after a list that was not followed, until a list has written all of them again
++        bool targets_known{true};
++        u32 targets_rewritten{};
+         /// The registers that say where the vertices and indices of a draw are: the first
+         /// VERTEX_REGS of the pipeline's (where attribute data begins, the twelve loaders,
+         /// the index array, how many vertices and from which one, the two that start a
+@@ -219,9 +238,15 @@
+     /// With `follow_draws` the registers of ListScanState::vertex are followed as well, and
+     /// every draw has the memory system told what vertex and index data it reads, for the
+     /// copies of pages the game keeps writing (Memory::MemorySystem::WantCopyOf).
++    /// Every draw (and every vertex given to the immediate mode) adds the color and depth
++    /// buffers it writes to `targets` (once each). `targets_unknown` is set where that is not
++    /// known: too many of them, or a draw whose framebuffer was set by a list that was not
++    /// followed.
+     static bool TakeCalledLists(Memory::MemorySystem& memory, const u8* bytes, u32 size,
+                                 u32 readable, ListScanState& state, bool follow_draws,
+-                                std::vector<CalledListCopy>& lists, std::vector<u8>& taken);
++                                std::vector<CalledListCopy>& lists, std::vector<u8>& taken,
++                                std::vector<std::pair<PAddr, u32>>& targets,
++                                bool& targets_unknown);
+ 
+     /// Has the next ProcessCmdList read the lists it jumps to from these copies. Null: from
+     /// the emulated memory.
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_accelerated.cpp b/src/video_core/rasterizer_accelerated.cpp
+--- a/src/video_core/rasterizer_accelerated.cpp	2026-12-01 22:51:09.000000000 +0000
++++ b/src/video_core/rasterizer_accelerated.cpp	2026-12-07 05:15:43.269171301 +0000
+@@ -107,7 +107,7 @@
+ }
+ 
+ RasterizerAccelerated::VertexArrayInfo RasterizerAccelerated::AnalyzeVertexArray(
+-    bool is_indexed, u32 stride_alignment) [[hot]] {
++    bool is_indexed, u32 stride_alignment, const u8* indices) [[hot]] {
+     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
+ 
+     u32 vertex_min;
+@@ -116,7 +116,10 @@
+         const auto& index_info = regs.pipeline.index_array;
+         const PAddr address = vertex_attributes.GetPhysicalBaseAddress() + index_info.offset;
+         const u8* index_address_8 =
+-            memory.GpuRead(address, regs.pipeline.num_vertices * (index_info.format != 0 ? 2 : 1));
++            indices != nullptr
++                ? indices
++                : memory.GpuRead(address,
++                                 regs.pipeline.num_vertices * (index_info.format != 0 ? 2 : 1));
+         if (index_address_8 == nullptr) {
+             // Mario & Luigi: Superstar Saga sets an invalid base address
+             // for the vertex attributes. Return early if that is the case.
+@@ -130,7 +133,10 @@
+         const u32 count = regs.pipeline.num_vertices;
+         const u32 index_size = index_u16 ? 2 : 1;
+         const u32 size = count * index_size;
+-        FlushRegion(address, size);
++        if (indices == nullptr) {
++            // (A caller that passes the indices has flushed before it read them)
++            FlushRegion(address, size);
++        }
+ 
+         if (index_u16) {
+             const auto res = Common::FindMinMax({index_address_16, static_cast<size_t>(count)});
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_accelerated.h b/src/video_core/rasterizer_accelerated.h
+--- a/src/video_core/rasterizer_accelerated.h	2026-12-01 22:51:09.000000000 +0000
++++ b/src/video_core/rasterizer_accelerated.h	2026-12-07 05:15:43.269303218 +0000
+@@ -66,7 +66,10 @@
+     };
+ 
+     /// Retrieve the range and the size of the input vertex
+-    VertexArrayInfo AnalyzeVertexArray(bool is_indexed, u32 stride_alignment = 1);
++    /// `indices`: when not null, the indices of an indexed draw are taken from there (a copy the
++    /// caller made of them, which it also uploads) and not read from the emulated memory
++    VertexArrayInfo AnalyzeVertexArray(bool is_indexed, u32 stride_alignment = 1,
++                                       const u8* indices = nullptr);
+ 
+     /// What AnalyzeVertexArray gives for a draw whose lowest and highest vertex are known
+     VertexArrayInfo MakeVertexArrayInfo(u32 vertex_min, u32 vertex_max, u32 stride_alignment) const;
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h	2026-12-06 03:03:11.195299394 +0000
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h	2026-12-07 05:15:36.214562970 +0000
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ #include <bit>
++#include <cstdlib>
+ #include <type_traits>
+ #include <boost/container/small_vector.hpp>
+ #include <boost/range/iterator_range.hpp>
+@@ -45,6 +46,26 @@
+     return a.GetWidth() == b.GetWidth() && a.GetHeight() == b.GetHeight();
+ }
+ 
++/// AZAHAR_GL_INVALIDATE_MEMO=1: a draw into what the draw before drew into, with nothing
++/// changed in between, skips InvalidateRegion's searches (see InvalidateRegion). Off: as before.
++inline bool InvalidateMemoOn() {
++    static const bool on = [] {
++        const char* env = std::getenv("AZAHAR_GL_INVALIDATE_MEMO");
++        return env && env[0] == '1' && env[1] == '\0';
++    }();
++    return on;
++}
++
++/// AZAHAR_GL_INVALIDATE_MEMO_CHECK=1 (with the memo on): a call the memo would answer is done
++/// in full all the same, and whatever it changes that the memo would have skipped is logged
++inline bool InvalidateMemoCheck() {
++    static const bool on = [] {
++        const char* env = std::getenv("AZAHAR_GL_INVALIDATE_MEMO_CHECK");
++        return env && env[0] == '1' && env[1] == '\0';
++    }();
++    return on;
++}
++
+ template <class T>
+ RasterizerCache<T>::RasterizerCache(Memory::MemorySystem& memory_,
+                                     CustomTexManager& custom_tex_manager_, Runtime& runtime_,
+@@ -142,6 +163,30 @@
+         taken_over = taken_over_early = made_new = made_new_waiting = 0;
+     }
+ #endif
++    if (InvalidateMemoOn() && late_frame % 60 == 0) {
++        LOG_INFO(HW_GPU,
++                 "Invalidate memo in 60 VBlanks: {} of {} target invalidations ({}%); misses "
++                 "with a memo: cache {} set {} valid {} notes {} outside {}{}",
++                 invalidate_memo_hits, invalidate_memo_calls,
++                 invalidate_memo_calls ? invalidate_memo_hits * 100 / invalidate_memo_calls : 0,
++                 invalidate_memo_miss_why[0], invalidate_memo_miss_why[1],
++                 invalidate_memo_miss_why[2], invalidate_memo_miss_why[3],
++                 invalidate_memo_miss_why[4],
++                 InvalidateMemoCheck()
++                     ? fmt::format(", check: {} would have changed something so far",
++                                   invalidate_memo_misses_found)
++                     : std::string{});
++        invalidate_memo_hits = invalidate_memo_calls = 0;
++        invalidate_memo_miss_why = {};
++        std::string sites;
++        for (std::size_t i = 0; i < cache_bump_sites.size(); i++) {
++            if (cache_bump_sites[i]) {
++                sites += fmt::format(" {}:{}", i, cache_bump_sites[i]);
++            }
++        }
++        LOG_INFO(HW_GPU, "Invalidate memo: cache counted up at (place:times){}", sites);
++        cache_bump_sites = {};
++    }
+ 
+     const auto new_filter = Settings::values.texture_filter.GetValue();
+     if (filter != new_filter) [[unlikely]] {
+@@ -640,6 +685,7 @@
+         !IsNativeScaleShadowMap(dst_surface) &&
+         !(dst_scale.IsNative() && IsNativeDownscale(dst_surface))) {
+         dst_surface.ScaleUp(src_scale, src_sample_count);
++        BumpCacheEpoch(0);
+     }
+ 
+     const auto src_rect = src_surface.GetScaledSubRect(subrect_params);
+@@ -1052,7 +1098,7 @@
+     if (using_color_fb && !using_depth_fb && !shadow_rendering && IsNativeDownscale(color_params)) {
+         color_params.res_scale = Common::ResolutionScale{};
+     } else {
+-        ApplyDownscaledTargetScale(color_params, depth_params);
++        ApplyDownscaledTargetScale(color_params, depth_params, using_depth_fb);
+     }
+ 
+     auto color_vp_interval = color_params.GetSubRectInterval(viewport_clamped);
+@@ -1214,7 +1260,8 @@
+ 
+ template <class T>
+ void RasterizerCache<T>::ApplyDownscaledTargetScale(SurfaceParams& color_params,
+-                                                    SurfaceParams& depth_params) {
++                                                    SurfaceParams& depth_params,
++                                                    bool using_depth_fb) {
+     // A display transfer with scaling halves its source in one or both directions. The host
+     // shrinks with a nearest-neighbour blit, so at the full resolution scale half (or three
+     // quarters) of the pixels rendered to such a target are thrown away. Rendering at half the
+@@ -1227,6 +1274,11 @@
+     if (!target) {
+         return;
+     }
++    // Once drawn to with a depth buffer the target counts as a 3D scene for good (a game that
++    // draws a scene bigger than it shows it does so with a depth buffer). Should that first
++    // happen in the middle of a frame, the contents move to the half scale surface from here
++    // on, as they do on any change of scale.
++    target->with_depth = target->with_depth || using_depth_fb;
+     if (target->shrunk_x || target->shrunk_xy || target->used_at_full_size) {
+         // First draw since the target was last used, which shows what this draw will be used
+         // for. Anything that showed the contents at full size (a plain display transfer, a
+@@ -1237,14 +1289,37 @@
+         target->shrunk_x = target->shrunk_xy = target->used_at_full_size = false;
+     }
+ 
+-    // With no upscaling, or too little of it to halve, the target keeps its size.
+-    if (resolution_scale_factor < Common::ResolutionScale::Whole(2) || sample_count != 1 ||
+-        !runtime.SupportsHalfScaleTargets() ||
++    // With no upscaling, or too little of it to halve, the target keeps its size, unless the
++    // runtime can also render below the guest size (half of 1x): the shrink that the game
++    // asks for then copies host pixels one to one.
++    if ((resolution_scale_factor < Common::ResolutionScale::Whole(2) &&
++         !runtime.SupportsHalfScaleTargetsBelowNative()) ||
++        sample_count != 1 || !runtime.SupportsHalfScaleTargets() ||
+         (Common::TraceMarkers::Experiments() & Common::TraceMarkers::LegacyFullScaleTargets)) {
+         return;
+     }
+-    color_params.half_scale_x = depth_params.half_scale_x = target->half_x;
+-    color_params.half_scale_y = depth_params.half_scale_y = target->half_y;
++    // Unless the runtime takes every target, only a 3D scene is drawn at half scale. A target
++    // drawn without depth is a post-processing step (a blur or glow chain made by shrinking
++    // a picture again and again): drawing it smaller saves next to nothing and changes what
++    // the filters sample.
++    const bool eligible = target->with_depth || runtime.HalfScaleTargetsWithoutDepth();
++    const bool half_x = eligible && target->half_x;
++    const bool half_y = eligible && target->half_y;
++    if (half_x != target->applied_x || half_y != target->applied_y) {
++        // A change moves the contents to a surface of the other size: worth knowing when it
++        // keeps happening
++        target->applied_x = half_x;
++        target->applied_y = half_y;
++        static u32 changes = 0;
++        if (++changes <= 16 || changes % 256 == 0) {
++            LOG_INFO(HW_GPU,
++                     "Half scale target {:08X} {}x{} {} now half x {} y {} ({} changes)",
++                     target->addr, target->width, target->height,
++                     target->with_depth ? "with depth" : "colour only", half_x, half_y, changes);
++        }
++    }
++    color_params.half_scale_x = depth_params.half_scale_x = half_x;
++    color_params.half_scale_y = depth_params.half_scale_y = half_y;
+ }
+ 
+ template <class T>
+@@ -1616,7 +1691,7 @@
+     // Filtered mipmaps often look really bad. We can achieve better quality by
+     // generating them from the base level.
+     Surface& surface = slot_surfaces[surface_id];
+-    if (!surface.res_scale.IsNative() && level != 0) {
++    if (!surface.IsUnscaled() && level != 0) {
+         runtime.GenerateMipmaps(surface);
+     }
+     return true;
+@@ -1813,6 +1888,7 @@
+     CITRA_HITCH_SCOPE_ABSORB(GpuReadback);
+     CITRA_TRACE_COUNT(SurfaceDownloads);
+     const Common::FrameTrace::Scope frame_trace{Common::FrameTrace::Cat::TexDownload};
++    BumpCacheEpoch(1);
+ 
+     const SurfaceParams flush_info = surface.FromInterval(interval);
+     const u32 flush_start = boost::icl::first(interval);
+@@ -2097,6 +2173,7 @@
+         }
+         if ((res_scale > surface.res_scale) || (sample_count > surface.sample_count)) {
+             surface.ScaleUp(res_scale, sample_count);
++            BumpCacheEpoch(2);
+         }
+         if (src_surface.half_scale_x != surface.half_scale_x ||
+             src_surface.half_scale_y != surface.half_scale_y) {
+@@ -2168,6 +2245,8 @@
+     // Remove the whole cache without really looking at it.
+     last_target.valid = false;
+     surface_set_epoch++;
++    BumpCacheEpoch(3);
++    ForgetInvalidateMemos();
+     memory.RasterizerClearSurfaceCells();
+     readable_pages.clear();
+     readable_count = 0;
+@@ -2207,6 +2286,8 @@
+         const auto interval = size <= 8 ? region : region & flush_interval;
+         Surface& surface = slot_surfaces[surface_id];
+         ASSERT_MSG(surface.IsRegionValid(interval), "Region owner has invalid regions");
++        // (A write-back that finds nothing to write changes nothing)
++        BumpCacheEpoch(5);
+ 
+         const DebugScope scope{runtime, Common::Vec4f{0.f, 0.f, 0.f, 1.f},
+                                "RasterizerCache::FlushRegion (from {:#x} to {:#x})",
+@@ -2236,6 +2317,9 @@
+ 
+     // Reset dirty regions
+     dirty_regions -= flushed_intervals;
++    if (!boost::icl::is_empty(flushed_intervals)) {
++        BumpCacheEpoch(6);
++    }
+ }
+ 
+ template <class T>
+@@ -2250,6 +2334,120 @@
+         return;
+     }
+ 
++    if (!InvalidateMemoOn()) {
++        InvalidateRegionWhole(addr, size, region_owner_id);
++        return;
++    }
++    if (!region_owner_id) {
++        // The CPU's: nothing found before holds
++        ForgetInvalidateMemos();
++        BumpCacheEpoch(7);
++        InvalidateRegionWhole(addr, size, region_owner_id);
++        BumpCacheEpoch(8);
++        return;
++    }
++
++    // A draw into a stretch of the target that a draw before drew into, with nothing changed
++    // since (no surface came or went, nothing changed of what is valid of any, of the dirty
++    // regions, the readable pages, the native downscales, the scales, nor of what the memory
++    // has noted as written): what that InvalidateRegion left holds for all of this stretch.
++    // The other surfaces are invalid there already, the owner is valid there, its pages are
++    // not readable, noted as written, and the dirty regions have the owner for it. Doing it
++    // all again would only count the owner's modification tick up.
++    invalidate_memo_calls++;
++    const PAddr end = addr + size;
++    const u64 note_gen = memory.GpuNoteGeneration();
++    InvalidateMemo* same_owner = nullptr;
++    for (InvalidateMemo& memo : invalidate_memos) {
++        if (!memo.valid || memo.owner != region_owner_id) {
++            continue;
++        }
++        same_owner = &memo;
++        if (memo.cache_epoch == cache_mutation_epoch && memo.set_epoch == surface_set_epoch &&
++            memo.validity_epoch == SurfaceBase::validity_epoch && memo.note_gen == note_gen &&
++            memo.addr <= addr && end <= memo.end) {
++            invalidate_memo_hits++;
++            if (InvalidateMemoCheck()) [[unlikely]] {
++                // Does it all the same and counts what it did that the memo would have missed
++                const u64 cache_before = cache_mutation_epoch;
++                const u64 set_before = surface_set_epoch;
++                const u64 validity_before = SurfaceBase::validity_epoch;
++                const u64 notes_before = memory.GpuWrittenNoteChanges();
++                InvalidateRegionWhole(addr, size, region_owner_id);
++                if (cache_before != cache_mutation_epoch || set_before != surface_set_epoch ||
++                    validity_before != SurfaceBase::validity_epoch ||
++                    note_gen != memory.GpuNoteGeneration() ||
++                    notes_before != memory.GpuWrittenNoteChanges()) {
++                    if (invalidate_memo_misses_found++ < 20) {
++                        LOG_WARNING(HW_GPU,
++                                    "Invalidate memo check: {:#x}+{:#x} owner {} changed "
++                                    "cache {} set {} validity {} note gen {} notes {}",
++                                    addr, size, region_owner_id.index,
++                                    cache_mutation_epoch - cache_before,
++                                    surface_set_epoch - set_before,
++                                    SurfaceBase::validity_epoch - validity_before,
++                                    memory.GpuNoteGeneration() - note_gen,
++                                    memory.GpuWrittenNoteChanges() - notes_before);
++                    }
++                    memo.valid = false;
++                }
++                return;
++            }
++            slot_surfaces[region_owner_id].modification_tick++;
++            return;
++        }
++        // For the log: what kept the memo from answering
++        if (memo.cache_epoch != cache_mutation_epoch) {
++            invalidate_memo_miss_why[0]++;
++        }
++        if (memo.set_epoch != surface_set_epoch) {
++            invalidate_memo_miss_why[1]++;
++        }
++        if (memo.validity_epoch != SurfaceBase::validity_epoch) {
++            invalidate_memo_miss_why[2]++;
++        }
++        if (memo.note_gen != note_gen) {
++            invalidate_memo_miss_why[3]++;
++        }
++        if (addr < memo.addr || memo.end < end) {
++            invalidate_memo_miss_why[4]++;
++        }
++        break;
++    }
++
++    InvalidateRegionWhole(addr, size, region_owner_id);
++
++    // What it leaves, by the counts after it. A memo of the same owner that still holds (so
++    // that this changed nothing either) and touches this stretch is made to cover both.
++    const u64 note_gen_after = memory.GpuNoteGeneration();
++    if (same_owner && same_owner->cache_epoch == cache_mutation_epoch &&
++        same_owner->set_epoch == surface_set_epoch &&
++        same_owner->validity_epoch == SurfaceBase::validity_epoch &&
++        same_owner->note_gen == note_gen_after && addr <= same_owner->end &&
++        same_owner->addr <= end) {
++        same_owner->addr = std::min(same_owner->addr, addr);
++        same_owner->end = std::max(same_owner->end, end);
++        return;
++    }
++    InvalidateMemo* slot = same_owner;
++    if (!slot) {
++        slot = &invalidate_memos[invalidate_memo_next];
++        invalidate_memo_next = (invalidate_memo_next + 1) % invalidate_memos.size();
++    }
++    *slot = InvalidateMemo{
++        .valid = true,
++        .owner = region_owner_id,
++        .addr = addr,
++        .end = end,
++        .cache_epoch = cache_mutation_epoch,
++        .set_epoch = surface_set_epoch,
++        .validity_epoch = SurfaceBase::validity_epoch,
++        .note_gen = note_gen_after,
++    };
++}
++
++template <class T>
++void RasterizerCache<T>::InvalidateRegionWhole(PAddr addr, u32 size, SurfaceId region_owner_id) {
+     const SurfaceInterval invalid_interval(addr, addr + size);
+ 
+     // A CPU write or a new high-resolution render can reuse these same guest bytes.
+@@ -2311,9 +2509,11 @@
+         if (held == dirty_regions.end() || held->second != region_owner_id ||
+             !boost::icl::contains(held->first, invalid_interval)) {
+             dirty_regions.set({invalid_interval, region_owner_id});
++            BumpCacheEpoch(9);
+         }
+     } else {
+         dirty_regions.erase(invalid_interval);
++        BumpCacheEpoch(10);
+     }
+ 
+     for (const SurfaceId surface_id : remove_surfaces) {
+@@ -2329,6 +2529,10 @@
+     }
+ 
+     const u32 size = (rows - 1) * row_stride + row_size;
++    // Changes the sets row by row by hand: nothing an InvalidateRegion found before holds
++    ForgetInvalidateMemos();
++    BumpCacheEpoch(11);
++    SCOPE_EXIT({ BumpCacheEpoch(12); });
+     DropReadable(addr, size);
+     memory.NoteGpuWritten(addr, size);
+     Surface& region_owner = slot_surfaces[region_owner_id];
+@@ -2665,6 +2869,8 @@
+ template <class T>
+ void RasterizerCache<T>::UnregisterAll() {
+     native_downscales.clear();
++    BumpCacheEpoch(13);
++    ForgetInvalidateMemos();
+     last_target.valid = false;
+     FlushAll();
+     for (auto& [page, surfaces] : page_table) {
+@@ -2798,6 +3004,7 @@
+         }
+         readable_pages[word] |= bit;
+         ++readable_count;
++        BumpCacheEpoch(14);
+         memory.RasterizerMarkRegionReadable(start, Memory::CITRA_PAGE_SIZE, true);
+     }
+ }
+@@ -2823,6 +3030,7 @@
+         }
+         readable_pages[word] &= ~bit;
+         --readable_count;
++        BumpCacheEpoch(15);
+         if (tell_memory) {
+             memory.RasterizerMarkRegionReadable(static_cast<PAddr>(page << Memory::CITRA_PAGE_BITS),
+                                                 Memory::CITRA_PAGE_SIZE, false);
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_cache/rasterizer_cache_base.h b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+--- a/src/video_core/rasterizer_cache/rasterizer_cache_base.h	2026-12-06 03:03:11.195967306 +0000
++++ b/src/video_core/rasterizer_cache/rasterizer_cache_base.h	2026-12-07 05:15:36.215989588 +0000
+@@ -154,6 +154,8 @@
+ 
+     /// Mark region as being invalidated by region_owner (nullptr if 3DS memory)
+     void InvalidateRegion(PAddr addr, u32 size, SurfaceId region_owner = {});
++    /// InvalidateRegion without the memo (AZAHAR_GL_INVALIDATE_MEMO)
++    void InvalidateRegionWhole(PAddr addr, u32 size, SurfaceId region_owner);
+ 
+     /// Like InvalidateRegion, for rows of row_size bytes that start every row_stride bytes. The
+     /// bytes between the rows keep their validity and owner.
+@@ -371,6 +373,46 @@
+     /// stand still.
+     u64 surface_set_epoch{};
+ 
++    /// AZAHAR_GL_INVALIDATE_MEMO=1: counts every change of what InvalidateRegion looks at
++    /// besides the surfaces that come and go (surface_set_epoch) and what is valid of them
++    /// (SurfaceBase::validity_epoch): the dirty regions, the readable pages, the native
++    /// downscales, scales, write-backs and CPU invalidations. When in doubt, counted up.
++    u64 cache_mutation_epoch{};
++    /// For the log: how often each place counted it up
++    std::array<u32, 16> cache_bump_sites{};
++    void BumpCacheEpoch(u32 site) {
++        cache_mutation_epoch++;
++        cache_bump_sites[site]++;
++    }
++    /// What a draw's InvalidateRegion of its target found, for the next draw into the same:
++    /// while none of the counts has moved, doing it again for a stretch within the same does
++    /// nothing but count the owner's modification tick up (see InvalidateRegion)
++    struct InvalidateMemo {
++        bool valid{};
++        SurfaceId owner{};
++        PAddr addr{};
++        PAddr end{};
++        u64 cache_epoch{};
++        u64 set_epoch{};
++        u64 validity_epoch{};
++        u64 note_gen{};
++    };
++    std::array<InvalidateMemo, 4> invalidate_memos{};
++    u32 invalidate_memo_next{};
++    /// For the log: calls with an owner, and those the memo answered
++    u64 invalidate_memo_calls{};
++    u64 invalidate_memo_hits{};
++    /// AZAHAR_GL_INVALIDATE_MEMO_CHECK: answers of the memo that were wrong
++    u64 invalidate_memo_misses_found{};
++    /// Misses with a memo of the same owner, by what had moved: the cache count, the surface
++    /// set, what is valid, the memory's notes, or the stretch lies outside
++    std::array<u64, 5> invalidate_memo_miss_why{};
++    void ForgetInvalidateMemos() {
++        for (InvalidateMemo& memo : invalidate_memos) {
++            memo.valid = false;
++        }
++    }
++
+     /// The textures looked up this frame, by where they are: most draws of a frame use
+     /// textures a draw before them used, and the lookup was 2% to 3% of the emulation thread
+     struct TextureLookup {
+@@ -428,6 +470,11 @@
+         bool shrunk_x;
+         bool shrunk_xy;
+         bool used_at_full_size;
++        // Drawn to with a depth buffer at least once: a 3D scene, not a post-processing pass
++        bool with_depth;
++        // The half scale last given to draws (for the log)
++        bool applied_x;
++        bool applied_y;
+     };
+     DownscaledTarget* FindDownscaledTarget(const SurfaceParams& params);
+     /// Remembers how the source of a display transfer was scaled
+@@ -435,7 +482,8 @@
+     /// Remembers that the contents of a surface were used in a way that shows them at full size
+     void NoteFullSizeUse(const SurfaceParams& params);
+     /// Gives a render target, and the depth buffer used with it, the reduced scale it can have
+-    void ApplyDownscaledTargetScale(SurfaceParams& color_params, SurfaceParams& depth_params);
++    void ApplyDownscaledTargetScale(SurfaceParams& color_params, SurfaceParams& depth_params,
++                                    bool using_depth_fb);
+ 
+     std::vector<DownscaledTarget> downscaled_targets;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_cache/surface_base.cpp b/src/video_core/rasterizer_cache/surface_base.cpp
+--- a/src/video_core/rasterizer_cache/surface_base.cpp	2026-12-01 22:51:09.000000000 +0000
++++ b/src/video_core/rasterizer_cache/surface_base.cpp	2026-12-07 05:15:43.137291564 +0000
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <cstdlib>
+ #include "common/alignment.h"
+ #include "video_core/custom_textures/material.h"
+ #include "video_core/rasterizer_cache/surface_base.h"
+@@ -10,7 +11,20 @@
+ namespace VideoCore {
+ 
+ SurfaceBase::SurfaceBase(const SurfaceParams& params, const SurfaceFlagBits& initial_flag_bits)
+-    : SurfaceParams{params}, flags(initial_flag_bits) {}
++    : SurfaceParams{params}, flags(initial_flag_bits) {
++    // PEEL_GL_SKIP_UNCHANGED_PRESENT=1 tells a screen's surface by its modification tick (see
++    // RendererOpenGL::ComposeFrame): each surface then counts from a range of its own, so that
++    // a surface made later in the place of another (the same slot, a recycled texture) never
++    // has a tick the other had. (The ticks are only ever compared for being equal.)
++    static const bool unique_ticks = [] {
++        const char* asked = std::getenv("PEEL_GL_SKIP_UNCHANGED_PRESENT");
++        return asked && asked[0] == '1';
++    }();
++    if (unique_ticks) {
++        static u64 surfaces_made = 0;
++        modification_tick = (++surfaces_made) << 40;
++    }
++}
+ 
+ SurfaceBase::~SurfaceBase() = default;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_cache/surface_params.h b/src/video_core/rasterizer_cache/surface_params.h
+--- a/src/video_core/rasterizer_cache/surface_params.h	2026-12-06 03:03:11.196112444 +0000
++++ b/src/video_core/rasterizer_cache/surface_params.h	2026-12-07 05:15:36.216274473 +0000
+@@ -68,6 +68,12 @@
+         return {res_scale, half_scale_x, half_scale_y};
+     }
+ 
++    /// True when one host pixel is one guest pixel along both axes: no resolution scale and
++    /// no half scale. (A half scale target at 1x has a native res_scale but is not this.)
++    [[nodiscard]] bool IsUnscaled() const noexcept {
++        return res_scale.IsNative() && !half_scale_x && !half_scale_y;
++    }
++
+     [[nodiscard]] u32 GetScaledWidth() const noexcept {
+         return Scaling().X(width);
+     }
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_present_skip.h b/src/video_core/renderer_opengl/gl_present_skip.h
+--- a/src/video_core/renderer_opengl/gl_present_skip.h	1970-01-01 00:00:00.000000000 +0000
++++ b/src/video_core/renderer_opengl/gl_present_skip.h	2026-12-07 05:15:43.269397514 +0000
+@@ -0,0 +1,82 @@
++// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
++// Licensed under GPLv2 or any later version
++// Refer to the misc/licenses/gplv2.txt file included.
++
++#pragma once
++
++#include <atomic>
++#include <cstdlib>
++#include "common/common_types.h"
++
++/// Two switches, both off unless asked for, for work the host GPU does on the images shown:
++///
++/// PEEL_GL_SKIP_UNCHANGED_PRESENT=1: where OpenGL has a thread of its own, a VBlank whose
++/// screens are what the image composed last was made of (the same surfaces, not written to
++/// since, the same LCD settings, layout and display settings) is not composed again, and where
++/// the image to show is the one the frontend was given last, the frontend is told to show it
++/// once more (libretro: video_cb with no data, a "dupe") instead of being given a copy of it.
++/// When in doubt, composed and copied as before.
++///
++/// PEEL_GL_NO_PRELOAD_FULL_OVERWRITE=1: a blit that overwrites all of its destination (the
++/// copy into the frontend's framebuffer, a blit into all of a surface) first clears it,
++/// without a scissor, so that a tiler (Panfrost) does not load what the destination held into
++/// its tiles before overwriting all of it.
++namespace OpenGL::PresentSkip {
++
++inline bool EnvOn(const char* name) {
++    const char* asked = std::getenv(name);
++    return asked && asked[0] == '1';
++}
++
++inline bool SkipUnchanged() {
++    static const bool on = EnvOn("PEEL_GL_SKIP_UNCHANGED_PRESENT");
++    return on;
++}
++
++inline bool NoPreload() {
++    static const bool on = EnvOn("PEEL_GL_NO_PRELOAD_FULL_OVERWRITE");
++    return on;
++}
++
++/// What the frontend can be asked, set by it (libretro: EmuWindow_LibRetro). Called on the
++/// emulation thread, from PresentComposed.
++struct FrontendHooks {
++    /// Whether what is handed over now is shown (not during a savestate's drain loop)
++    bool (*will_show)() = nullptr;
++    /// Has the frontend show what it was given last once more. False where it cannot be done
++    /// (the frontend cannot, a cursor is drawn over the image, nothing would be shown): then
++    /// the image is copied over as before.
++    bool (*repeat)() = nullptr;
++};
++inline FrontendHooks hooks{};
++
++/// Counts for PEEL_GL_STREAM_STATS (taken and reset every 300 VBlanks)
++struct Counts {
++    std::atomic<u64> composes{};          ///< ComposeFrame calls (render thread)
++    std::atomic<u64> composes_skipped{};  ///< of them, not drawn: nothing changed
++    std::atomic<u64> compose_px_skipped{};
++    std::atomic<u64> presents{};          ///< PresentComposed calls with an image to show
++    std::atomic<u64> presents_repeated{}; ///< of them, a dupe instead of a copy
++    std::atomic<u64> repeats_refused{};   ///< same image, but the frontend would not repeat
++    std::atomic<u64> present_px_skipped{};
++    std::atomic<u64> clears_present{};    ///< full clears before the copy to the frontend
++    std::atomic<u64> clears_blit{};       ///< full clears before a blit into all of a surface
++    std::atomic<u64> clear_px{};          ///< pixels of them (tile loads avoided on a tiler)
++};
++inline Counts counts{};
++
++/// PEEL_GL_CHECK_INDEX=1: what the re-read of the indices of a draw found (see
++/// RasterizerOpenGL::CheckIndexRead). Counted since the last stats line.
++struct IndexCheck {
++    std::atomic<bool> on{};
++    std::atomic<u64> checked{};     ///< indexed draws looked at
++    std::atomic<u64> changed{};     ///< of them, the guest indices differ on the second read
++    std::atomic<u64> range_bad{};   ///< of them, the uploaded indices lie outside [min,max]
++    std::atomic<u64> bytes{};       ///< index bytes of the draws looked at
++    std::atomic<u64> total_checked{};
++    std::atomic<u64> total_changed{};
++    std::atomic<u64> total_range_bad{};
++};
++inline IndexCheck index_check{};
++
++} // namespace OpenGL::PresentSkip
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-06 03:03:11.196263252 +0000
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-07 05:15:43.269868546 +0000
+@@ -20,6 +20,7 @@
+ #include "video_core/gpu.h"
+ #include "video_core/pica/pica_core.h"
+ #include "video_core/renderer_opengl/gl_pass_stats.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_rasterizer.h"
+ #include "video_core/renderer_opengl/pica_to_gl.h"
+ #include "video_core/renderer_opengl/renderer_opengl.h"
+@@ -45,6 +46,30 @@
+ constexpr std::size_t UNIFORM_BUFFER_SIZE = 8_MiB;
+ constexpr std::size_t TEXTURE_BUFFER_SIZE = 2_MiB;
+ 
++/// PEEL_GL_INDEX_SINGLE_READ (default 1): the indices of a draw are read from the emulated
++/// memory once, into a copy of the core's own: the lowest and highest vertex are found in that
++/// copy and that copy is what goes to the index buffer. 0: as before (two reads)
++bool IndexSingleRead() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_GL_INDEX_SINGLE_READ");
++        return v == nullptr || v[0] != '0';
++    }();
++    return on;
++}
++
++/// PEEL_GL_CHECK_INDEX=1 (default off): see RasterizerOpenGL::CheckIndexRead
++bool IndexCheckOn() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_GL_CHECK_INDEX");
++        const bool enabled = v != nullptr && v[0] == '1';
++        if (enabled) {
++            PresentSkip::index_check.on.store(true);
++        }
++        return enabled;
++    }();
++    return on;
++}
++
+ GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
+     switch (topology) {
+     case Pica::PipelineRegs::TriangleTopology::Shader:
+@@ -160,8 +185,10 @@
+       vertex_buffer{driver, GL_ARRAY_BUFFER, VERTEX_BUFFER_SIZE},
+       uniform_buffer{driver, GL_UNIFORM_BUFFER, UNIFORM_BUFFER_SIZE},
+       index_buffer{driver, GL_ELEMENT_ARRAY_BUFFER, INDEX_BUFFER_SIZE},
+-      texture_buffer{driver, GL_TEXTURE_BUFFER, TextureBufferSize(driver, false)},
+-      texture_lf_buffer{driver, GL_TEXTURE_BUFFER, TextureBufferSize(driver, true)} {
++      texture_buffer{driver, GL_TEXTURE_BUFFER, TextureBufferSize(driver, false), false,
++                     "texbuf-proctex"},
++      texture_lf_buffer{driver, GL_TEXTURE_BUFFER, TextureBufferSize(driver, true), false,
++                        "texbuf-lighting-fog"} {
+     for (auto& a : default_attrib_cache) {
+         a.fill(std::numeric_limits<float>::quiet_NaN());
+     }
+@@ -268,6 +295,15 @@
+ 
+ void RasterizerOpenGL::TickFrame() {
+     res_cache.TickFrame();
++    frame_number++;
++    if (target_runs.size() > 32) {
++        std::erase_if(target_runs, [this](const auto& entry) {
++            return frame_number - entry.second.last > 8;
++        });
++    }
++    if (curr_shader_manager) {
++        curr_shader_manager->BeginFrame();
++    }
+ }
+ 
+ void RasterizerOpenGL::LoadDefaultDiskResources(
+@@ -514,7 +550,14 @@
+         const u32 data_size = loader.byte_count * vertex_num;
+ 
+         res_cache.FlushRegion(data_addr, data_size);
+-        std::memcpy(array_ptr, memory.GetPhysicalPointer(data_addr), data_size);
++        // Through GpuRead, as AnalyzeVertexArray reads the indices: for a page the game keeps
++        // writing, from the copy that came with the command (the game may have written the
++        // page again since the hand-over), else the memory itself, as before (no copy then)
++        if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
++            std::memcpy(array_ptr, src, data_size);
++        } else {
++            std::memset(array_ptr, 0, data_size);
++        }
+ 
+         array_ptr += data_size;
+         buffer_offset += data_size;
+@@ -601,9 +644,89 @@
+     return Draw(true, is_indexed);
+ }
+ 
++u8* RasterizerOpenGL::IndexScratch(std::size_t size) {
++    if (index_scratch_size < size) {
++        // (Not cleared: it is written in full before it is read)
++        index_scratch_size = Common::AlignUp(size, 4096);
++        index_scratch.reset(new u8[index_scratch_size]);
++    }
++    return index_scratch.get();
++}
++
++void RasterizerOpenGL::CheckIndexRead(PAddr addr, const u8* used, u32 size, bool wide,
++                                      const VertexArrayInfo& info) {
++    auto& c = PresentSkip::index_check;
++    const u64 draw = ++index_draws_checked;
++    const u8* const again = memory.GpuRead(addr, size);
++    bool changed = false;
++    u32 first_diff = 0;
++    if (again != nullptr && std::memcmp(again, used, size) != 0) {
++        changed = true;
++        while (again[first_diff] == used[first_diff]) {
++            first_diff++;
++        }
++    }
++    // Is every index that goes to the buffer inside the range the draw is given?
++    const u32 count = wide ? size / 2 : size;
++    u32 lo = 0xFFFF;
++    u32 hi = 0;
++    for (u32 i = 0; i < count; i++) {
++        const u32 v = wide ? reinterpret_cast<const u16*>(used)[i] : used[i];
++        lo = std::min(lo, v);
++        hi = std::max(hi, v);
++    }
++    const bool bad = count != 0 && (lo < info.vs_input_index_min || hi > info.vs_input_index_max);
++    c.checked.fetch_add(1);
++    c.bytes.fetch_add(size);
++    c.total_checked.fetch_add(1);
++    if (changed) {
++        c.changed.fetch_add(1);
++    }
++    if (bad) {
++        c.range_bad.fetch_add(1);
++    }
++    const u64 total_changed = changed ? c.total_changed.fetch_add(1) + 1 : c.total_changed.load();
++    const u64 total_bad = bad ? c.total_range_bad.fetch_add(1) + 1 : c.total_range_bad.load();
++    if ((changed || bad) && (total_changed + total_bad <= 40 || draw % 1000 == 0)) {
++        const auto idx = [&](const u8* p, u32 i) -> u32 {
++            return i < count ? (wide ? reinterpret_cast<const u16*>(p)[i] : p[i]) : 0;
++        };
++        const u32 last = count != 0 ? count - 1 : 0;
++        LOG_WARNING(Render_OpenGL,
++                    "index check: draw #{} count {} type {} range used [{},{}] uploaded [{},{}] "
++                    "{}{} first {},{},{},{} last {},{},{},{}{}",
++                    draw, count, wide ? "u16" : "u8", info.vs_input_index_min,
++                    info.vs_input_index_max, lo, hi, changed ? "RE-READ DIFFERS at index " : "",
++                    changed ? std::to_string(wide ? first_diff / 2 : first_diff) : std::string{},
++                    idx(used, 0), idx(used, 1), idx(used, 2), idx(used, 3), idx(used, last - 3),
++                    idx(used, last - 2), idx(used, last - 1), idx(used, last),
++                    bad ? " OUTSIDE RANGE" : "");
++    }
++}
++
+ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+     const GLenum primitive_mode = MakePrimitiveMode(regs.pipeline.triangle_topology);
+-    const auto vertex_array_info = AnalyzeVertexArray(is_indexed);
++    const bool index_u16 = regs.pipeline.index_array.format != 0;
++    const std::size_t index_bytes = is_indexed ? regs.pipeline.num_vertices * (index_u16 ? 2 : 1) : 0;
++    const PAddr index_addr = regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
++                             regs.pipeline.index_array.offset;
++    // One read of the indices: they are copied out of the emulated memory here, and both the
++    // search for the lowest and highest vertex and the upload use the copy. (Before, the memory
++    // was read twice, with the vertex data and the shader wait in between: where the game
++    // wrote the page in that time, the range and the uploaded indices did not belong together.)
++    const u8* scratch = nullptr;
++    if (is_indexed && index_bytes != 0 && index_bytes <= INDEX_BUFFER_SIZE && IndexSingleRead()) {
++        FlushRegion(index_addr, static_cast<u32>(index_bytes));
++        const u8* const src = memory.GpuRead(index_addr, static_cast<u32>(index_bytes));
++        if (src == nullptr) {
++            // As AnalyzeVertexArray does: nothing is drawn
++            return true;
++        }
++        u8* const copy = IndexScratch(index_bytes);
++        std::memcpy(copy, src, index_bytes);
++        scratch = copy;
++    }
++    const auto vertex_array_info = AnalyzeVertexArray(is_indexed, 1, scratch);
+ 
+     if (vertex_array_info.Invalid()) {
+         // Do not draw anything if the vertex array is invalid.
+@@ -627,14 +750,14 @@
+                      vertex_array_info.vs_input_index_max);
+     vertex_buffer.Unmap(vertex_array_info.vs_input_size);
+ 
+-    if (!curr_shader_manager->ApplyTo(state, accurate_mul)) {
++    if (!curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip)) {
+         // Its program is still being compiled: this draw is left out
+         return true;
+     }
+     state.Apply();
++    curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
+ 
+     if (is_indexed) {
+-        bool index_u16 = regs.pipeline.index_array.format != 0;
+         std::size_t index_buffer_size = regs.pipeline.num_vertices * (index_u16 ? 2 : 1);
+ 
+         if (index_buffer_size > INDEX_BUFFER_SIZE) {
+@@ -642,9 +765,22 @@
+             return false;
+         }
+ 
+-        const u8* index_data =
+-            memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+-                                      regs.pipeline.index_array.offset);
++        // The indices AnalyzeVertexArray found the lowest and highest vertex in (the same
++        // GpuRead): the range the draw is given (glDrawRangeElementsBaseVertex) holds for what
++        // is uploaded, also where the game wrote the page again after the hand-over
++        const u8* index_data = scratch;
++        if (index_data == nullptr) {
++            index_data = memory.GpuRead(index_addr, static_cast<u32>(index_buffer_size));
++            if (index_data == nullptr) [[unlikely]] {
++                return true;
++            }
++            if (IndexCheckOn()) {
++                // (What is checked is what is uploaded: a copy of it, uploaded from there)
++                u8* const copy = IndexScratch(index_buffer_size);
++                std::memcpy(copy, index_data, index_buffer_size);
++                index_data = copy;
++            }
++        }
+         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+         std::memcpy(buffer_ptr, index_data, index_buffer_size);
+         index_buffer.Unmap(index_buffer_size);
+@@ -655,6 +791,10 @@
+                                       index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
+                                       reinterpret_cast<const void*>(buffer_offset),
+                                       -static_cast<GLint>(vertex_array_info.vs_input_index_min));
++        if (IndexCheckOn()) [[unlikely]] {
++            CheckIndexRead(index_addr, index_data, static_cast<u32>(index_buffer_size), index_u16,
++                           vertex_array_info);
++        }
+     } else {
+         glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
+     }
+@@ -703,6 +843,27 @@
+         return true;
+     }
+ 
++    // (AZAHAR_GL_ASYNC_SHADERS=3: a draw is left out for want of its program only if it goes to
++    // a target the game draws to frame after frame - a screen, one of its two or three buffers. What is drawn to a target once -
++    // a texture the game makes and keeps - is waited for, or it would stay as it came out.)
++    draw_may_skip = false;
++    if (curr_shader_manager->SkipsDrawsWhenBusy() && framebuffer->color_id) {
++        const u32 address = regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress();
++        TargetRun& run = target_runs.try_emplace(address, TargetRun{frame_number, frame_number})
++                             .first->second;
++        // (A screen is one of two or three buffers the game takes turns with: a gap of up to
++        // three frames goes on with the run)
++        if (frame_number - run.last > 3) {
++            run.first = frame_number; // (A new run)
++        }
++        run.last = frame_number;
++        draw_may_skip = run.first != frame_number;
++        if (target_runs.size() > 4096) {
++            // (Never in a game that has a few targets; keeps a pathological one bounded)
++            target_runs.clear();
++        }
++    }
++
+     // Bind the framebuffer surfaces
+     if (shadow_rendering) {
+         state.image_shadow_buffer = framebuffer->Attachment(SurfaceType::Color);
+@@ -801,8 +962,9 @@
+         curr_shader_manager->UseTrivialVertexShader();
+         curr_shader_manager->UseTrivialGeometryShader();
+         // (Without its program, which is still being compiled, the batch is left out)
+-        const bool has_program = curr_shader_manager->ApplyTo(state, accurate_mul);
++        const bool has_program = curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip);
+         state.Apply();
++        if (has_program) curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
+ 
+         std::size_t max_vertices = 3 * (VERTEX_BUFFER_SIZE / (3 * sizeof(HardwareVertex)));
+         for (std::size_t base_vertex = has_program ? 0 : vertex_batch.size();
+@@ -1139,6 +1301,7 @@
+         (float)src_rect.top / (float)scaled_height, (float)src_rect.right / (float)scaled_width);
+ 
+     screen_info.display_texture = src_surface.Handle();
++    screen_info.display_tick = src_surface.ModificationTick();
+ 
+     return true;
+ }
+@@ -1172,6 +1335,21 @@
+         for (u32 i = 0; i < source_lut.size(); i++) {
+             new_data[i] = {source_lut[i].ToFloat(), source_lut[i].DiffToFloat()};
+         }
++        constexpr u32 distance_base = static_cast<u32>(Pica::LightingRegs::LightingSampler::DistanceAttenuation);
++        if (index >= distance_base) {
++            // At coordinate 1 the shader samples bin 255 with interpolation delta 1.
++            const auto& last = source_lut.back();
++            float zero_from = 2.f;
++            if (last.ToFloat() + last.DiffToFloat() == 0.f) {
++                std::size_t first = source_lut.size();
++                while (first && source_lut[first - 1].ToFloat() == 0.f &&
++                       source_lut[first - 1].DiffToFloat() == 0.f) {
++                    --first;
++                }
++                zero_from = static_cast<float>(first) / source_lut.size();
++            }
++            fs_data.light_src[index - distance_base].dist_zero_from = zero_from;
++        }
+         fs_data.lighting_lut_offset[index / 4][index % 4] =
+             static_cast<int>((offset + bytes_used) / sizeof(Common::Vec2f));
+         fs_data_dirty = true;
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-03 03:16:21.000000000 +0000
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-07 05:15:43.270284414 +0000
+@@ -6,6 +6,8 @@
+ 
+ #include <atomic>
+ #include <cstdlib>
++#include <memory>
++#include <unordered_map>
+ #include "video_core/rasterizer_accelerated.h"
+ #include "video_core/rasterizer_interface.h"
+ #include "video_core/renderer_opengl/gl_shader_manager.h"
+@@ -131,6 +133,24 @@
+ 
+ private:
+     std::shared_ptr<ShaderProgramManager> curr_shader_manager{};
++    /// The draw in hand goes to a target that is drawn to in frame after frame (see
++    /// ShaderProgramManager::ApplyTo)
++    bool draw_may_skip{};
++    /// The indices of an indexed draw as they were read (one read: AccelerateDrawBatchInternal)
++    std::unique_ptr<u8[]> index_scratch;
++    std::size_t index_scratch_size{};
++    u64 index_draws_checked{};
++    u8* IndexScratch(std::size_t size);
++    /// PEEL_GL_CHECK_INDEX=1: reads the indices of the draw again and compares
++    void CheckIndexRead(PAddr addr, const u8* used, u32 size, bool wide,
++                        const VertexArrayInfo& info);
++    u32 frame_number{};
++    /// The frames a color buffer (by address) was drawn to without a gap: from the first, to the last
++    struct TargetRun {
++        u32 first;
++        u32 last;
++    };
++    std::unordered_map<u32, TargetRun> target_runs;
+     TextureRuntime runtime;
+     RasterizerCache res_cache;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_resource_manager.cpp b/src/video_core/renderer_opengl/gl_resource_manager.cpp
+--- a/src/video_core/renderer_opengl/gl_resource_manager.cpp	2026-12-06 03:03:11.196473109 +0000
++++ b/src/video_core/renderer_opengl/gl_resource_manager.cpp	2026-12-07 05:15:36.216747911 +0000
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <atomic>
+ #include "common/microprofile.h"
+ #include "video_core/renderer_opengl/gl_resource_manager.h"
+ #include "video_core/renderer_opengl/gl_shader_util.h"
+@@ -12,6 +13,10 @@
+ 
+ namespace OpenGL {
+ 
++namespace {
++std::atomic<u32> program_deletions{0};
++} // Anonymous namespace
++
+ void OGLRenderbuffer::Create() {
+     if (handle != 0) {
+         return;
+@@ -148,10 +153,15 @@
+ 
+     MICROPROFILE_SCOPE(OpenGL_ResourceDeletion);
+     glDeleteProgram(handle);
++    program_deletions.fetch_add(1, std::memory_order_relaxed);
+     OpenGLState::GetCurState().ResetProgram(handle).Apply();
+     handle = 0;
+ }
+ 
++u32 OGLProgram::Deletions() {
++    return program_deletions.load(std::memory_order_relaxed);
++}
++
+ void OGLPipeline::Create() {
+     if (handle != 0)
+         return;
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_resource_manager.h b/src/video_core/renderer_opengl/gl_resource_manager.h
+--- a/src/video_core/renderer_opengl/gl_resource_manager.h	2026-12-06 03:03:11.196582471 +0000
++++ b/src/video_core/renderer_opengl/gl_resource_manager.h	2026-12-07 05:15:36.216849121 +0000
+@@ -147,6 +147,10 @@
+     /// Deletes the internal OpenGL resource
+     void Release();
+ 
++    /// How many programs have been deleted so far (any thread): what is kept by program handle
++    /// is stale once this changes, for a new program may get the handle of a deleted one
++    static u32 Deletions();
++
+     void SetDebugName(std::string_view debug_name) {
+         this->debug_name = debug_name;
+     }
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp	2026-12-06 03:03:11.196771139 +0000
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp	2026-12-07 05:15:43.258705264 +0000
+@@ -8,6 +8,7 @@
+ #include <condition_variable>
+ #include <cstdio>
+ #include <cstdlib>
++#include "video_core/shader/generator/shader_uniforms.h"
+ #include <cstring>
+ #include <deque>
+ #include <memory>
+@@ -55,8 +56,36 @@
+ 
+ /// The configuration of the fragment shader for a state of the registers: nothing but the
+ /// registers decide it, so that what the disk cache holds for them is the same shader.
+-static FSConfig MakeFSConfig(const Pica::RegsInternal& regs) {
++static FSConfig MakeFSConfig(const Pica::RegsInternal& regs, bool fold_black_tev) {
+     FSConfig config{regs};
++    if (fold_black_tev) {
++        using Stage = Pica::TexturingRegs::TevStageConfig;
++        const auto stages = regs.texturing.GetTevStages();
++        for (std::size_t i = 0; i < stages.size(); ++i) {
++            const auto& stage = stages[i];
++            if (stage.color_op != Stage::Operation::Modulate ||
++                (stage.const_color & 0x00ffffff) != 0) {
++                continue;
++            }
++            const auto is_constant_rgb = [](Stage::Source source, Stage::ColorModifier modifier) {
++                return source == Stage::Source::Constant && modifier == Stage::ColorModifier::SourceColor;
++            };
++            if (!is_constant_rgb(stage.color_source1, stage.color_modifier1) &&
++                !is_constant_rgb(stage.color_source2, stage.color_modifier2)) {
++                continue;
++            }
++            // RGB multiplied by black is the stage constant. Preserve the independent alpha
++            // operation, scale, and buffer update. The driver can drop unused lighting inputs.
++            Stage folded = config.texture.tev_stages[i];
++            folded.color_op.Assign(Stage::Operation::Replace);
++            folded.color_source1.Assign(Stage::Source::Constant);
++            folded.color_modifier1.Assign(Stage::ColorModifier::SourceColor);
++            auto& raw = config.texture.tev_stages[i];
++            raw.sources_raw = folded.sources_raw;
++            raw.modifiers_raw = folded.modifiers_raw;
++            raw.ops_raw = folded.ops_raw;
++        }
++    }
+     if (!host_depth_and_scissor) {
+         return config;
+     }
+@@ -95,9 +124,39 @@
+     return enabled;
+ }
+ 
++static bool UseLightBounds(const Driver& driver) {
++    static const bool enabled = [] {
++        const char* value = std::getenv("PEEL_GL_LIGHT_BOUNDS");
++        return !value || std::strcmp(value, "0") != 0;
++    }();
++    return enabled && driver.IsOpenGLES();
++}
++
++static bool FoldBlackTev(const Driver& driver) {
++    static const bool enabled = [] {
++        const char* value = std::getenv("PEEL_GL_FOLD_BLACK_TEV");
++        return !value || std::strcmp(value, "0") != 0;
++    }();
++    return enabled && driver.IsOpenGLES();
++}
++
++// Fragment uniform data as ordinary uniforms (GLES only), so the driver can push the words it
++// uses into fast uniform registers. Off unless PEEL_GL_DIRECT_FS_UNIFORMS=1 (until measured on
++// the device); otherwise the UBO path, exactly as before.
++static bool DirectFSUniforms(const Driver& driver) {
++    static const bool enabled = [] {
++        const char* value = std::getenv("PEEL_GL_DIRECT_FS_UNIFORMS");
++        return value && std::strcmp(value, "1") == 0;
++    }();
++    return enabled && driver.IsOpenGLES();
++}
++
+ static std::string DiskCacheFileSuffix(const Driver& driver) {
+-    return fmt::format("{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
+-                       half_combiners && driver.IsOpenGLES() ? "-half" : "", InlineBranches() ? "-inline" : "");
++    return fmt::format("{}{}{}{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
++                       half_combiners && driver.IsOpenGLES() ? "-half" : "",
++                       InlineBranches() ? "-inline" : "", UseLightBounds(driver) ? "-lightbounds" : "",
++                       FoldBlackTev(driver) ? "-blacktev" : "",
++                       DirectFSUniforms(driver) ? "-directfs3" : "");
+ }
+ 
+ static u64 GetUniqueIdentifier(const Pica::RegsInternal& regs, const ProgramCode& code) {
+@@ -418,19 +477,52 @@
+ 
+ /// AZAHAR_GL_ASYNC_SHADERS: 1 has programs compiled on a thread of their own and leaves out
+ /// the draws that need one that is not there yet; 2 does the same and waits for the program
+-/// instead (for comparing: everything is drawn). Only where OpenGL has a thread of its own.
++/// instead (for comparing: everything is drawn). 3 waits as 2 does, but at most
++/// AZAHAR_GL_ASYNC_BUDGET_MS (default 40) in a frame and only for draws that go to a
++/// screen-sized target (what is drawn to anything else is waited for as long as it takes), and
++/// compiles on AZAHAR_GL_ASYNC_WORKERS (default 2, at most 3) threads: a scene seen for the first
++/// time shows its objects as their programs come in, instead of standing still until all are
++/// made. Only where OpenGL has a thread of its own.
+ static int AsyncShadersWanted() {
+     static const int wanted = [] {
+         const char* const value = std::getenv("AZAHAR_GL_ASYNC_SHADERS");
+-        return value != nullptr && (value[0] == '1' || value[0] == '2') ? value[0] - '0' : 0;
++        return value != nullptr && (value[0] == '1' || value[0] == '2' || value[0] == '3')
++                   ? value[0] - '0'
++                   : 0;
+     }();
+     return wanted;
+ }
+ 
++static u32 AsyncEnvNumber(const char* name, u32 fallback, u32 lowest, u32 highest) {
++    const char* const value = std::getenv(name);
++    if (value == nullptr || value[0] == '\0') {
++        return fallback;
++    }
++    return std::clamp(static_cast<u32>(std::strtoul(value, nullptr, 10)), lowest, highest);
++}
++
++/// Memory the system has to spare in kB (~0 if it cannot be told)
++static u32 AsyncMemAvailableKb() {
++    u32 available = ~0u;
++    if (std::FILE* const file = std::fopen("/proc/meminfo", "r")) {
++        char line[128];
++        while (std::fgets(line, sizeof(line), file) != nullptr) {
++            if (std::strncmp(line, "MemAvailable:", 13) == 0) {
++                available = static_cast<u32>(std::strtoul(line + 13, nullptr, 10));
++                break;
++            }
++        }
++        std::fclose(file);
++    }
++    return available;
++}
++
+ /// Compiles and links programs on a thread and a context of its own, one at a time, and hands
+ /// back their binaries: the context that draws loads those, which is all it ever holds of a
+ /// program. No object is shared between the two contexts. What the compiler leaves behind in
+ /// the allocator is given back to the system when the thread runs out of work.
++/// With more than one worker (mode 3) the threads, each with a context of its own, take jobs
++/// from the same queue; a third one works only while the system has memory to spare.
+ class AsyncCompiler {
+ public:
+     using Source = std::shared_ptr<const std::string>;
+@@ -442,14 +534,19 @@
+         double milliseconds{};
+     };
+ 
++    explicit AsyncCompiler(u32 workers = 1, u32 third_worker_floor_kb = 0)
++        : max_workers(std::max(1u, workers)), third_worker_floor_kb(third_worker_floor_kb) {}
++
+     ~AsyncCompiler() {
+-        if (thread.joinable()) {
+-            {
+-                std::scoped_lock lock{mutex};
+-                quit = true;
++        {
++            std::scoped_lock lock{mutex};
++            quit = true;
++        }
++        wake.notify_all();
++        for (std::thread& thread : threads) {
++            if (thread.joinable()) {
++                thread.join();
+             }
+-            wake.notify_all();
+-            thread.join();
+         }
+     }
+ 
+@@ -457,9 +554,13 @@
+         {
+             std::scoped_lock lock{mutex};
+             jobs.push_back({unique_identifier, std::move(vs), std::move(fs), accurate_mul});
+-        }
+-        if (!thread.joinable()) {
+-            thread = std::thread{[this] { Loop(); }};
++            // (A thread more while there are more jobs than threads at work or waiting)
++            if (threads.size() < max_workers &&
++                (threads.empty() || jobs.size() + busy > threads.size()) &&
++                (threads.size() < 2 || AsyncMemAvailableKb() > third_worker_floor_kb)) {
++                const u32 index = static_cast<u32>(threads.size());
++                threads.emplace_back([this, index] { Loop(index); });
++            }
+         }
+         wake.notify_all();
+     }
+@@ -475,19 +576,44 @@
+             taken.swap(results);
+             has_results.store(false, std::memory_order_relaxed);
+         }
+-        // (The thread waits while too many lie here)
++        // (The threads wait while too many lie here)
+         wake.notify_all();
+         return taken;
+     }
+ 
+-    /// Returns when the program has been handed back (it is among the results then)
+-    void WaitFor(u64 unique_identifier) {
++    /// Returns when the program has been handed back (it is among the results then), or, with a
++    /// limit, when that has passed: true if the program is there. Without a limit the program
++    /// goes to the front of the queue. A thread waited for is never held back by results that
++    /// nobody has taken.
++    bool WaitFor(u64 unique_identifier,
++                 std::chrono::microseconds limit = std::chrono::microseconds::max()) {
+         std::unique_lock lock{mutex};
+-        handed_back.wait(lock, [&] {
++        const auto handed_back_now = [&] {
+             return std::any_of(results.begin(), results.end(), [&](const Result& result) {
+                 return result.unique_identifier == unique_identifier;
+             });
+-        });
++        };
++        if (handed_back_now()) {
++            return true;
++        }
++        if (limit == std::chrono::microseconds::max()) {
++            const auto it = std::find_if(jobs.begin(), jobs.end(), [&](const Job& job) {
++                return job.unique_identifier == unique_identifier;
++            });
++            if (it != jobs.end() && it != jobs.begin()) {
++                std::rotate(jobs.begin(), it, it + 1);
++            }
++        }
++        waiters++;
++        wake.notify_all();
++        bool there = true;
++        if (limit == std::chrono::microseconds::max()) {
++            handed_back.wait(lock, handed_back_now);
++        } else {
++            there = handed_back.wait_for(lock, limit, handed_back_now);
++        }
++        waiters--;
++        return there;
+     }
+ 
+ private:
+@@ -499,7 +625,7 @@
+     };
+     static constexpr std::size_t MOST_RESULTS = 8;
+ 
+-    void Loop() {
++    void Loop(u32 index) {
+         void* const context = VideoCore::GlRenderThread::MakeLoneContextCurrent();
+         if (!context) {
+             LOG_ERROR(Render_OpenGL, "Compiler thread: without a context, no program is made");
+@@ -509,7 +635,7 @@
+             Job job;
+             {
+                 std::unique_lock lock{mutex};
+-                if (jobs.empty() && worked) {
++                if (jobs.empty() && worked && busy == 0) {
+                     worked = false;
+                     lock.unlock();
+ #if defined(__GLIBC__)
+@@ -518,14 +644,17 @@
+ #endif
+                     lock.lock();
+                 }
+-                wake.wait(lock, [this] {
+-                    return quit || (!jobs.empty() && results.size() < MOST_RESULTS);
++                wake.wait(lock, [this, index] {
++                    return quit || (!jobs.empty() &&
++                                    (results.size() < MOST_RESULTS || waiters > 0) &&
++                                    (index < 2 || AsyncMemAvailableKb() > third_worker_floor_kb));
+                 });
+                 if (quit) {
+                     break;
+                 }
+                 job = std::move(jobs.front());
+                 jobs.pop_front();
++                busy++;
+             }
+             worked = true;
+             Result result{.unique_identifier = job.unique_identifier,
+@@ -541,6 +670,7 @@
+                 std::scoped_lock lock{mutex};
+                 results.push_back(std::move(result));
+                 has_results.store(true, std::memory_order_relaxed);
++                busy--;
+             }
+             handed_back.notify_all();
+         }
+@@ -548,6 +678,7 @@
+     }
+ 
+     static void Compile(const Job& job, Result& result) {
++        // CAND3_TEST_HOOK
+         const GLuint vs = LoadShader(*job.vs, GL_VERTEX_SHADER, "");
+         const GLuint fs = LoadShader(*job.fs, GL_FRAGMENT_SHADER, "");
+         const GLuint program = LoadProgram(false, std::array{vs, GLuint{0}, fs}, "");
+@@ -569,6 +700,8 @@
+         glFlush();
+     }
+ 
++    const u32 max_workers;
++    const u32 third_worker_floor_kb;
+     std::mutex mutex;
+     std::condition_variable wake;
+     std::condition_variable handed_back;
+@@ -576,7 +709,9 @@
+     std::vector<Result> results;
+     std::atomic<bool> has_results{false};
+     bool quit{};
+-    std::thread thread;
++    u32 busy{};
++    u32 waiters{};
++    std::vector<std::thread> threads;
+ };
+ 
+ class ShaderProgramManager::Impl {
+@@ -603,9 +738,22 @@
+             async_mode = AsyncShadersWanted();
+             async_trivial_vs = std::make_shared<const std::string>(
+                 GLSL::GenerateTrivialVertexShader(driver.HasClipCullDistance(), separable));
+-            async_compiler = std::make_unique<AsyncCompiler>();
+-            LOG_INFO(Render_OpenGL, "Programs are compiled on a thread of their own{}",
+-                     async_mode == 2 ? ", and waited for" : "; draws without one are left out");
++            if (async_mode == 3) {
++                async_budget_us = AsyncEnvNumber("AZAHAR_GL_ASYNC_BUDGET_MS", 40, 0, 1000) * 1000;
++                const u32 workers = AsyncEnvNumber("AZAHAR_GL_ASYNC_WORKERS", 2, 1, 3);
++                async_compiler = std::make_unique<AsyncCompiler>(
++                    workers, AsyncEnvNumber("AZAHAR_GL_ASYNC_WORKER3_FLOOR_MB", 200, 0, 100000) *
++                                 1024);
++                LOG_INFO(Render_OpenGL,
++                         "Programs are compiled on {} threads of their own; a frame waits for "
++                         "them {} ms at most, only draws to screen-sized targets are left out",
++                         workers, async_budget_us / 1000);
++            } else {
++                async_compiler = std::make_unique<AsyncCompiler>();
++                LOG_INFO(Render_OpenGL, "Programs are compiled on a thread of their own{}",
++                         async_mode == 2 ? ", and waited for"
++                                         : "; draws without one are left out");
++            }
+         }
+         const bool gl_half_combiners = half_combiners && driver.IsOpenGLES();
+         profile = Pica::Shader::Profile{
+@@ -626,6 +774,8 @@
+             // TODO: This extension requires GLSL 450 / OpenGL 4.5 context.
+             .has_gl_nv_fragment_shader_barycentric = false,
+             .gl_half_combiners = gl_half_combiners,
++            .gl_light_bounds = UseLightBounds(driver),
++            .gl_direct_fs_uniforms = DirectFSUniforms(driver),
+             .is_vulkan = false,
+         };
+     }
+@@ -661,6 +811,11 @@
+     Pica::Shader::Profile profile{};
+     ShaderTuple current;
+ 
++    /// PEEL_GL_DIRECT_FS_UNIFORMS: the location of peel_fs_raw in each program drawn with,
++    /// valid while OGLProgram::Deletions() stays at fs_raw_deletions
++    std::unordered_map<GLuint, GLint> fs_raw_locations;
++    u32 fs_raw_deletions = 0;
++
+     std::unique_ptr<GLESStageBinaryCache> stage_binary_cache;
+     ProgrammableVertexShaders programmable_vertex_shaders;
+     TrivialVertexShader trivial_vertex_shader;
+@@ -1258,6 +1413,51 @@
+     double async_longest_ms = 0.0;
+     double async_load_ms = 0.0;
+     std::chrono::steady_clock::time_point async_burst_start{};
++    // Mode 3: what a frame may wait, what it has waited, when it began (steady clock, ns)
++    u32 async_budget_us = 0;
++    std::atomic<u64> async_wait_spent_us{0};
++    std::atomic<s64> async_frame_start_ns{0};
++    double async_waited_ms = 0.0;
++    double async_longest_wait_ms = 0.0;
++    u32 async_waits = 0;
++    u32 async_full_waits = 0;
++
++    static s64 SteadyNs() {
++        return std::chrono::duration_cast<std::chrono::nanoseconds>(
++                   std::chrono::steady_clock::now().time_since_epoch())
++            .count();
++    }
++
++    /// Mode 3: waits for the program as long as the frame's wait allows; true if it is there
++    bool WaitWithinBudget(u64 unique_identifier) {
++        // (Should no frame be shown for a while, the wait is given again)
++        const s64 now = SteadyNs();
++        if (now - async_frame_start_ns.load(std::memory_order_relaxed) > 250'000'000) {
++            async_wait_spent_us.store(0, std::memory_order_relaxed);
++            async_frame_start_ns.store(now, std::memory_order_relaxed);
++        }
++        const u64 spent = async_wait_spent_us.load(std::memory_order_relaxed);
++        if (spent >= async_budget_us) {
++            return false;
++        }
++        const auto start = std::chrono::steady_clock::now();
++        const bool there = async_compiler->WaitFor(
++            unique_identifier, std::chrono::microseconds{async_budget_us - spent});
++        const auto waited = std::chrono::steady_clock::now() - start;
++        async_wait_spent_us.fetch_add(
++            static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(waited).count()),
++            std::memory_order_relaxed);
++        const double ms = std::chrono::duration<double, std::milli>(waited).count();
++        async_waited_ms += ms;
++        async_longest_wait_ms = std::max(async_longest_wait_ms, ms);
++        async_waits++;
++        return there;
++    }
++
++    void BeginFrame() {
++        async_wait_spent_us.store(0, std::memory_order_relaxed);
++        async_frame_start_ns.store(SteadyNs(), std::memory_order_relaxed);
++    }
+ 
+     /// Makes programs of the binaries the compiler thread has handed back
+     void TakeCompiled() {
+@@ -1297,12 +1497,22 @@
+         if (async_pending.empty() && async_made != 0) {
+             LOG_INFO(Render_OpenGL,
+                      "Compiler thread: {} programs in {:.0f} ms ({:.0f} ms of compiling, {:.0f} "
+-                     "the longest; {:.1f} ms to load them here), {} draws left out meanwhile",
++                     "the longest; {:.1f} ms to load them here), {} draws left out meanwhile{}",
+                      async_made,
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                async_burst_start)
+                          .count(),
+-                     async_compile_ms, async_longest_ms, async_load_ms, async_draws_left_out);
++                     async_compile_ms, async_longest_ms, async_load_ms, async_draws_left_out,
++                     async_mode == 3
++                         ? fmt::format("; waited {} times for a screen draw ({:.0f} ms in all, {:.0f} the "
++                                       "longest) and {} times in full for another",
++                                       async_waits, async_waited_ms, async_longest_wait_ms,
++                                       async_full_waits)
++                         : std::string{});
++            async_waited_ms = 0.0;
++            async_longest_wait_ms = 0.0;
++            async_waits = 0;
++            async_full_waits = 0;
+             async_made = 0;
+             async_draws_left_out = 0;
+             async_compile_ms = 0.0;
+@@ -1312,7 +1522,7 @@
+     }
+ 
+     /// The program of the current sources, if it is there
+-    bool ApplyAsync(OpenGLState& state, bool accurate_mul) {
++    bool ApplyAsync(OpenGLState& state, bool accurate_mul, bool may_skip) {
+         if (async_compiler->HasResults()) {
+             TakeCompiled();
+         }
+@@ -1337,9 +1547,16 @@
+                 async_compiler->Queue(unique_identifier, async_current_vs, async_current_fs,
+                                       accurate_mul);
+             }
+-            if (async_mode == 2) {
++            if (async_mode == 2 || (async_mode == 3 && !may_skip)) {
++                async_full_waits++;
+                 async_compiler->WaitFor(unique_identifier);
+                 TakeCompiled();
++            } else if (async_mode == 3) {
++                // A draw to a screen-sized target waits as long as the frame has left; what it
++                // lacks then it does without (it is drawn again in the next frame)
++                if (WaitWithinBudget(unique_identifier)) {
++                    TakeCompiled();
++                }
+             }
+             handle = FindProgram(unique_identifier);
+             if (handle == 0) {
+@@ -1490,7 +1707,7 @@
+ 
+ void ShaderProgramManager::UseFragmentShader(const Pica::RegsInternal& regs,
+                                              const Pica::Shader::UserConfig& user) {
+-    const FSConfig fs_config = MakeFSConfig(regs);
++    const FSConfig fs_config = MakeFSConfig(regs, FoldBlackTev(driver));
+     if (impl->async_mode != 0) {
+         const u64 key_hash = fs_config.Hash();
+         auto found = impl->async_fs_by_key.find(key_hash);
+@@ -1530,9 +1747,19 @@
+     return impl->current.fs_hash;
+ }
+ 
+-bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
++bool ShaderProgramManager::SkipsDrawsWhenBusy() const {
++    return impl->async_mode == 3;
++}
++
++void ShaderProgramManager::BeginFrame() {
++    if (impl->async_mode == 3) {
++        impl->BeginFrame();
++    }
++}
++
++bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul, bool may_skip) {
+     if (impl->async_mode != 0) {
+-        return impl->ApplyAsync(state, accurate_mul);
++        return impl->ApplyAsync(state, accurate_mul, may_skip);
+     }
+     if (impl->separable) {
+         if (driver.HasBug(DriverBug::ShaderStageChangeFreeze)) {
+@@ -1591,6 +1818,30 @@
+     return true;
+ }
+ 
++void ShaderProgramManager::UploadDirectFSUniforms(
++    const Pica::Shader::Generator::FSUniformData& data, const OpenGLState& state) {
++    if (!impl->profile.gl_direct_fs_uniforms) return;
++    const GLuint program = state.draw.shader_program ? state.draw.shader_program : impl->current.fs;
++    if (!program) return;
++    // The location of each program is looked up once (a string lookup in the driver). A
++    // deleted program's handle may come back for a new one, so whenever any program has been
++    // deleted since, all that is kept is dropped (programs are deleted seldom: evictions).
++    const u32 deletions = OGLProgram::Deletions();
++    if (deletions != impl->fs_raw_deletions) {
++        impl->fs_raw_locations.clear();
++        impl->fs_raw_deletions = deletions;
++    }
++    auto [found, is_new] = impl->fs_raw_locations.try_emplace(program, -1);
++    if (is_new) {
++        found->second = glGetUniformLocation(program, "peel_fs_raw[0]");
++    }
++    const GLint location = found->second;
++    if (location < 0) return; // A depth-only shader can eliminate the entire block.
++    static_assert(sizeof(data) % 16 == 0);
++    glProgramUniform4uiv(program, location, static_cast<GLsizei>(sizeof(data) / 16),
++                         reinterpret_cast<const GLuint*>(&data));
++}
++
+ u64 ShaderProgramManager::GetProgramID() const {
+     return impl->disk_cache.GetProgramID();
+ }
+@@ -1687,7 +1938,7 @@
+                                                              std::move(shader));
+                 } else if (raw.GetProgramType() == ProgramType::FS) {
+                     // TODO: Support UserConfig in disk shader cache
+-                    const FSConfig conf = MakeFSConfig(raw.GetRawShaderConfig());
++                    const FSConfig conf = MakeFSConfig(raw.GetRawShaderConfig(), FoldBlackTev(driver));
+                     std::scoped_lock lock(mutex);
+                     impl->fragment_shaders.Inject(conf, std::move(shader));
+                 } else {
+@@ -1813,7 +2064,7 @@
+                 impl->programmable_vertex_shaders.Inject(conf, code, std::move(stage));
+             } else if (raw.GetProgramType() == ProgramType::FS) {
+                 // TODO: Support UserConfig in disk shader cache
+-                const FSConfig fs_config = MakeFSConfig(raw.GetRawShaderConfig());
++                const FSConfig fs_config = MakeFSConfig(raw.GetRawShaderConfig(), FoldBlackTev(driver));
+                 code = GLSL::GenerateFragmentShader(fs_config, {}, impl->profile);
+                 OGLShaderStage stage{impl->separable};
+                 stage.Create(code.c_str(), GL_FRAGMENT_SHADER);
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_shader_manager.h b/src/video_core/renderer_opengl/gl_shader_manager.h
+--- a/src/video_core/renderer_opengl/gl_shader_manager.h	2026-12-06 03:03:11.197300716 +0000
++++ b/src/video_core/renderer_opengl/gl_shader_manager.h	2026-12-07 05:15:43.260499231 +0000
+@@ -20,6 +20,8 @@
+ union UserConfig;
+ }
+ 
++namespace Pica::Shader::Generator { struct FSUniformData; }
++
+ namespace OpenGL {
+ 
+ class Driver;
+@@ -62,10 +64,20 @@
+ 
+     /// False if the program of the shaders in use is not there yet (see
+     /// AZAHAR_GL_ASYNC_SHADERS): the draw is then to be left out
+-    [[nodiscard]] bool ApplyTo(OpenGLState& state, bool accurate_mul);
++    /// may_skip: the draw goes to a screen-sized target, so with AZAHAR_GL_ASYNC_SHADERS=3 it may
++    /// be left out once the wait of this frame is used up (anything else is always waited for)
++    [[nodiscard]] bool ApplyTo(OpenGLState& state, bool accurate_mul, bool may_skip = false);
++
++    /// With AZAHAR_GL_ASYNC_SHADERS=3: true (draws to screen-sized targets may be left out)
++    [[nodiscard]] bool SkipsDrawsWhenBusy() const;
++
++    /// A frame has been shown: the wait that mode 3 allows a frame starts again
++    void BeginFrame();
+ 
+     /// Tells the fragment shader in use from others (for measurements)
+     u64 CurrentFragmentShader() const;
++    void UploadDirectFSUniforms(const Pica::Shader::Generator::FSUniformData& data,
++                                const OpenGLState& state);
+ 
+     u64 GetProgramID() const;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_stream_buffer.cpp b/src/video_core/renderer_opengl/gl_stream_buffer.cpp
+--- a/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-06 03:03:11.197474767 +0000
++++ b/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-07 05:15:43.270898414 +0000
+@@ -2,21 +2,141 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <algorithm>
++#include <array>
++#include <chrono>
+ #include <cstdlib>
++#include <string>
++#include <fmt/format.h>
+ #include "common/alignment.h"
+ #include "common/assert.h"
++#include "common/logging/log.h"
+ #include "common/microprofile.h"
+ #include "video_core/renderer_opengl/gl_driver.h"
+ #include "video_core/renderer_opengl/gl_stream_buffer.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ 
+ MICROPROFILE_DEFINE(OpenGL_StreamBuffer, "OpenGL", "Stream Buffer Orphaning",
+                     MP_RGB(128, 128, 192));
+ 
+ namespace OpenGL {
+ 
++namespace {
++
++bool EnvIs1(const char* name) {
++    const char* value = std::getenv(name);
++    return value != nullptr && value[0] == '1' && value[1] == '\0';
++}
++
++using Clock = std::chrono::steady_clock;
++
++// Everything below is used by the one thread that owns the renderer's OpenGL objects.
++
++/// PEEL_GL_STREAM_STATS=1
++struct StreamStats {
++    bool in_use = false;
++    const char* name = "";
++    long long size = 0;
++    unsigned long long bytes = 0;
++    unsigned long long maps = 0;
++    unsigned long long wraps = 0;   // whole-buffer re-maps, or changes of segment
++    unsigned long long blocked = 0; // of those, how many had to wait for the GPU
++    unsigned long long drains = 0;  // waits for all the GPU work recorded so far (an old-style
++                                    // re-map with INVALIDATE, or a ring that ran out in a frame)
++    unsigned long long wrap_ns = 0;
++    // Segment fences of earlier frames (PEEL_GL_STREAM_RING): looked at with glClientWaitSync
++    // (the drains included), passed over as known done (PEEL_GL_RING_FENCE_SKIP=1), and the
++    // time spent in those glClientWaitSync calls
++    unsigned long long fence_waits = 0;
++    unsigned long long fence_skips = 0;
++    unsigned long long fence_wait_ns = 0;
++};
++// Room for every stream buffer of two rasterizers at once (a savestate load makes a new one);
++// a slot is given back when its buffer goes
++std::array<StreamStats, 16> stream_stats{};
++unsigned stream_stats_frames = 0;
++bool StatsOn() {
++    static const bool on = EnvIs1("PEEL_GL_STREAM_STATS");
++    return on;
++}
++
++/// Fences at the ends of the last frames, for PEEL_GL_STREAM_RING
++struct FrameFence {
++    u64 frame = 0;
++    GLsync fence = nullptr;
++};
++constexpr std::size_t FRAME_FENCES = 8;
++std::array<FrameFence, FRAME_FENCES> frame_fences{};
++u64 current_frame = 0;
++int ring_buffers = 0;
++
++/// PEEL_GL_RING_FENCE_SKIP=1: the ring remembers how far the GPU is known to be done, so that a
++/// segment left in a frame already known done is taken again without asking GL. With Mesa's
++/// glthread every glClientWaitSync (as glGetSynciv and glIsSync) first waits until the GL
++/// thread has run everything queued so far, so a check of a fence long signaled still stops
++/// the thread that records the draws in the middle of a frame. Nothing new is waited for:
++/// a frame counts as done only once a fence at its end (or after it) was seen signaled by
++/// glClientWaitSync, and a fence is signaled only once every command before it in its context
++/// is complete, so all the frames before it are done as well.
++bool RingFenceSkip() {
++    static const bool on = EnvIs1("PEEL_GL_RING_FENCE_SKIP");
++    return on;
++}
++/// Every frame before this one is known done by the GPU (PEEL_GL_RING_FENCE_SKIP=1)
++u64 frames_done = 0;
++/// PEEL_GL_STREAM_STATS=1: fences looked at in NoteFrame for frames_done
++unsigned long long frame_end_polls = 0;
++
++void NoteFramesDone(u64 frames) {
++    if (frames > frames_done) {
++        frames_done = frames;
++    }
++}
++
++bool Signaled(GLenum result) {
++    return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
++}
++
++/// True when the wait had to block
++bool WaitFence(GLsync fence) {
++    GLenum result = glClientWaitSync(fence, 0, 0);
++    if (result != GL_TIMEOUT_EXPIRED) {
++        if (result == GL_WAIT_FAILED) {
++            glFinish();
++        }
++        return false;
++    }
++    do {
++        result = glClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1'000'000'000);
++    } while (result == GL_TIMEOUT_EXPIRED);
++    if (result == GL_WAIT_FAILED) {
++        // Never hand out memory the GPU may still read
++        glFinish();
++    }
++    return true;
++}
++
++const char* TargetName(GLenum target) {
++    switch (target) {
++    case GL_ARRAY_BUFFER:
++        return "vertex";
++    case GL_ELEMENT_ARRAY_BUFFER:
++        return "index";
++    case GL_UNIFORM_BUFFER:
++        return "uniform";
++    case GL_TEXTURE_BUFFER:
++        return "texbuf";
++    default:
++        return "other";
++    }
++}
++
++} // Anonymous namespace
++
+ OGLStreamBuffer::OGLStreamBuffer(Driver& driver, GLenum target, GLsizeiptr size,
+-                                 bool prefer_coherent)
++                                 bool prefer_coherent, const char* label)
+     : gl_target(target), buffer_size(size) {
++    left_in_frame.fill(NEVER);
+     gl_buffer.Create();
+     glBindBuffer(gl_target, gl_buffer.handle);
+ 
+@@ -41,12 +161,46 @@
+         }
+         mapped_ptr = static_cast<u8*>(glMapBufferRange(
+             gl_target, 0, buffer_size, flags | (coherent ? 0 : GL_MAP_FLUSH_EXPLICIT_BIT)));
++        // Segments of a multiple of 256 bytes: the start of each keeps every power-of-two
++        // alignment asked for here (the uniform offset alignment included)
++        segment_size = (buffer_size / SEGMENTS) & ~static_cast<GLsizeiptr>(255);
++        ring = mapped_ptr != nullptr && segment_size > 0 && EnvIs1("PEEL_GL_STREAM_RING") &&
++               glFenceSync && glClientWaitSync && glDeleteSync;
+     } else {
+         glBufferData(gl_target, allocate_size, nullptr, GL_STREAM_DRAW);
+     }
++    const char* name = label ? label : TargetName(target);
++    if (StatsOn()) {
++        for (std::size_t i = 0; i < stream_stats.size(); i++) {
++            if (!stream_stats[i].in_use) {
++                stats_slot = static_cast<int>(i);
++                stream_stats[i] = StreamStats{};
++                stream_stats[i].in_use = true;
++                stream_stats[i].name = name;
++                stream_stats[i].size = static_cast<long long>(size);
++                break;
++            }
++        }
++    }
++    if (ring) {
++        ++ring_buffers;
++        LOG_INFO(Render_OpenGL, "Stream buffer {} ({} KiB): a ring of {} segments of {} KiB",
++                 name, size / 1024, SEGMENTS, segment_size / 1024);
++    }
+ }
+ 
+ OGLStreamBuffer::~OGLStreamBuffer() {
++    if (stats_slot >= 0) {
++        stream_stats[stats_slot].in_use = false;
++    }
++    if (ring && --ring_buffers == 0) {
++        for (FrameFence& entry : frame_fences) {
++            if (entry.fence) {
++                glDeleteSync(entry.fence);
++                entry.fence = nullptr;
++            }
++        }
++    }
+     if (persistent) {
+         glBindBuffer(gl_target, gl_buffer.handle);
+         glUnmapBuffer(gl_target);
+@@ -62,16 +216,271 @@
+     return buffer_size;
+ }
+ 
++void OGLStreamBuffer::NoteFrame() {
++    if (ring_buffers > 0) {
++        // The frame's work was just handed to the GPU (or is, with the frontend's swap right
++        // after): this fence adds no submission of its own
++        FrameFence& entry = frame_fences[current_frame % FRAME_FENCES];
++        if (entry.fence) {
++            // Eight frames ago: done long since, but a fence is never dropped unchecked
++            WaitFence(entry.fence);
++            glDeleteSync(entry.fence);
++            if (RingFenceSkip()) {
++                NoteFramesDone(entry.frame + 1);
++            }
++        }
++        if (RingFenceSkip()) {
++            // Right after the frame's own fence and flush (and the wait above): whatever was
++            // queued for the GL thread has just been run, so these checks wait for nothing.
++            // Oldest first, up to the first fence not signaled yet (they signal in order).
++            const u64 oldest = current_frame >= FRAME_FENCES - 1 ? current_frame - (FRAME_FENCES - 1) : 0;
++            for (u64 f = std::max(frames_done, oldest); f < current_frame; f++) {
++                const FrameFence& older = frame_fences[f % FRAME_FENCES];
++                if (!older.fence || older.frame != f) {
++                    break;
++                }
++                frame_end_polls++;
++                if (!Signaled(glClientWaitSync(older.fence, 0, 0))) {
++                    break;
++                }
++                NoteFramesDone(f + 1);
++            }
++        }
++        entry.frame = current_frame;
++        entry.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
++        if (!entry.fence) {
++            glFinish();
++        }
++    }
++    ++current_frame;
++
++    if (!StatsOn()) {
++        return;
++    }
++    constexpr unsigned FRAMES = 300;
++    if (++stream_stats_frames < FRAMES) {
++        return;
++    }
++    std::string text;
++    for (StreamStats& s : stream_stats) {
++        // (Every buffer there is, also one not written in these VBlanks)
++        if (!s.in_use) {
++            continue;
++        }
++        text += fmt::format("{}{} {} KiB: {:.1f} KiB, {:.1f} maps, {:.3f} wraps, {:.3f} blocked, "
++                            "{:.3f} drains, {:.3f} ms in wraps, {:.3f} fence waits, "
++                            "{:.3f} fence skips, {:.3f} ms in fence waits",
++                            text.empty() ? "" : "; ", s.name, s.size / 1024,
++                            static_cast<double>(s.bytes) / 1024.0 / FRAMES,
++                            static_cast<double>(s.maps) / FRAMES,
++                            static_cast<double>(s.wraps) / FRAMES,
++                            static_cast<double>(s.blocked) / FRAMES,
++                            static_cast<double>(s.drains) / FRAMES,
++                            static_cast<double>(s.wrap_ns) / 1e6 / FRAMES,
++                            static_cast<double>(s.fence_waits) / FRAMES,
++                            static_cast<double>(s.fence_skips) / FRAMES,
++                            static_cast<double>(s.fence_wait_ns) / 1e6 / FRAMES);
++        const char* name = s.name;
++        const long long size = s.size;
++        s = StreamStats{};
++        s.in_use = true;
++        s.name = name;
++        s.size = size;
++    }
++    if (RingFenceSkip()) {
++        text += fmt::format("; ring fence skip: {:.3f} frame-end polls, {} frames known done of {}",
++                            static_cast<double>(frame_end_polls) / FRAMES, frames_done,
++                            current_frame);
++        frame_end_polls = 0;
++    }
++    if (PresentSkip::SkipUnchanged() || PresentSkip::NoPreload()) {
++        // (Taken and reset: the counts of the emulation thread's present come in as they are)
++        auto& c = PresentSkip::counts;
++        const auto take = [](std::atomic<u64>& n) {
++            return static_cast<double>(n.exchange(0)) / FRAMES;
++        };
++        const double composes = take(c.composes), composes_skipped = take(c.composes_skipped);
++        const double compose_kpx = take(c.compose_px_skipped) / 1000.0;
++        const double presents = take(c.presents), repeated = take(c.presents_repeated);
++        const double refused = take(c.repeats_refused);
++        const double present_kpx = take(c.present_px_skipped) / 1000.0;
++        const double clears_present = take(c.clears_present), clears_blit = take(c.clears_blit);
++        const double clear_kpx = take(c.clear_px) / 1000.0;
++        text += fmt::format("; present skip: {:.3f} composes, {:.3f} composes skipped ({:.1f} kpx), "
++                            "{:.3f} presents, {:.3f} presents skipped as dupes ({:.1f} kpx), "
++                            "{:.3f} dupes refused; no preload: {:.3f} present clears, {:.3f} blit "
++                            "clears ({:.1f} kpx not loaded)",
++                            composes, composes_skipped, compose_kpx, presents, repeated,
++                            present_kpx, refused, clears_present, clears_blit, clear_kpx);
++    }
++    if (PresentSkip::index_check.on.load(std::memory_order_relaxed)) {
++        auto& c = PresentSkip::index_check;
++        text += fmt::format("; index check: {} indexed draws re-read, {} changed, {} outside the "
++                            "range, {} index bytes (all so far: {} / {} / {})",
++                            c.checked.exchange(0), c.changed.exchange(0), c.range_bad.exchange(0),
++                            c.bytes.exchange(0),
++                            c.total_checked.load(), c.total_changed.load(),
++                            c.total_range_bad.load());
++    }
++    LOG_INFO(Render_OpenGL, "Stream buffers a vblank: {}", text);
++    stream_stats_frames = 0;
++}
++
++bool OGLStreamBuffer::WaitSegment(int index) {
++    const u64 frame = left_in_frame[index];
++    if (frame == NEVER) {
++        return false;
++    }
++    StreamStats* stats = stats_slot >= 0 ? &stream_stats[stats_slot] : nullptr;
++    bool blocked = false;
++    const bool skip = RingFenceSkip();
++    if (frame < current_frame) {
++        if (skip && frame < frames_done) {
++            // The GPU is known to be done with that frame: no GL call at all
++            if (stats) {
++                stats->fence_skips++;
++            }
++            left_in_frame[index] = NEVER;
++            return true;
++        }
++        // The fence at the end of that frame comes after every draw that read the segment
++        const FrameFence& entry = frame_fences[frame % FRAME_FENCES];
++        if (entry.fence && entry.frame == frame) {
++            const auto start = stats ? Clock::now() : Clock::time_point{};
++            blocked = WaitFence(entry.fence);
++            if (stats) {
++                stats->fence_waits++;
++                stats->fence_wait_ns += static_cast<unsigned long long>(
++                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
++                        .count());
++            }
++            if (skip) {
++                // (Done now, or glFinish was called)
++                NoteFramesDone(frame + 1);
++            }
++        }
++        // (Not there any more: it was waited for when it made room for a newer one)
++        left_in_frame[index] = NEVER;
++    } else {
++        // Left earlier in this same frame: the frame has gone through the whole ring. All
++        // that is recorded so far is waited for once; after that no segment holds anything
++        // the GPU still reads, so the rest of the frame goes on without another wait until
++        // it has gone through the whole ring once more. At worst one wait for every buffer
++        // size of data, as without the ring.
++        const auto start = stats ? Clock::now() : Clock::time_point{};
++        if (GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) {
++            blocked = WaitFence(fence);
++            glDeleteSync(fence);
++        } else {
++            glFinish();
++            blocked = true;
++        }
++        if (stats) {
++            stats->fence_waits++;
++            stats->fence_wait_ns += static_cast<unsigned long long>(
++                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
++                    .count());
++        }
++        if (skip) {
++            // Everything recorded so far is done, the frames before this one with it
++            NoteFramesDone(current_frame);
++        }
++        left_in_frame.fill(NEVER);
++        window_drains++;
++        if (stats) {
++            stats->drains++;
++            LOG_INFO(Render_OpenGL,
++                     "Stream buffer {}: the whole ring used up in frame {} ({} KiB in it so far)",
++                     stats->name, current_frame,
++                     frame_bytes_frame == current_frame ? frame_bytes / 1024 : 0);
++        }
++    }
++    if (blocked && stats) {
++        stats->blocked++;
++    }
++    return true;
++}
++
++std::tuple<u8*, GLintptr, bool> OGLStreamBuffer::MapRing(GLsizeiptr size, GLintptr alignment) {
++    const auto align = [alignment](GLintptr pos) {
++        return alignment > 0 ? static_cast<GLintptr>(Common::AlignUp<std::size_t>(pos, alignment))
++                             : pos;
++    };
++    // The segments in use now, run_first..segment, are one stretch of memory
++    const GLintptr run_end = (segment + 1) * segment_size;
++    GLintptr pos = align(std::max<GLintptr>(buffer_pos, run_first * segment_size));
++    if (pos + size <= run_end) {
++        buffer_pos = pos;
++        return std::make_tuple(mapped_ptr + pos, pos, false);
++    }
++
++    const auto start = Clock::now();
++    for (int i = run_first; i <= segment; i++) {
++        left_in_frame[i] = current_frame;
++    }
++    // A chunk starts at the beginning of a segment and takes as many as it needs (more than
++    // one only for a chunk larger than a segment, as with a small buffer): whatever stays
++    // bound after the caller is told "invalidated" then lies in the segments taken here
++    const auto segments_for = [&](int first) {
++        const GLintptr begin = first * segment_size;
++        return static_cast<int>((align(begin) - begin + size + segment_size - 1) / segment_size);
++    };
++    int first = segment + 1;
++    int count = first < SEGMENTS ? segments_for(first) : SEGMENTS + 1;
++    if (first + count > SEGMENTS) {
++        first = 0;
++        count = segments_for(0);
++    }
++    if (count > SEGMENTS) {
++        // Nearly the whole buffer at once (not seen in practice): it is let go entirely
++        left_in_frame.fill(current_frame);
++        count = SEGMENTS;
++    }
++    for (int i = first; i < first + count; i++) {
++        WaitSegment(i);
++    }
++    run_first = first;
++    segment = first + count - 1;
++    pos = align(first * segment_size);
++    ASSERT(pos + size <= buffer_size);
++    buffer_pos = pos;
++    if (stats_slot >= 0) {
++        stream_stats[stats_slot].wraps++;
++        stream_stats[stats_slot].wrap_ns += static_cast<unsigned long long>(
++            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
++    }
++    return std::make_tuple(mapped_ptr + pos, pos, true);
++}
++
+ std::tuple<u8*, GLintptr, bool> OGLStreamBuffer::Map(GLsizeiptr size, GLintptr alignment) {
+     ASSERT_MSG(size <= buffer_size, "Requested size {} exceeds buffer size {}", size, buffer_size);
+     ASSERT(alignment <= buffer_size);
+     mapped_size = size;
++    if (stats_slot >= 0) {
++        stream_stats[stats_slot].maps++;
++    }
++
++    if (ring) {
++        if (current_frame - window_start >= WINDOW_FRAMES) {
++            ReviewRing();
++        }
++        // Where the buffer would be without the ring: how often it would have been re-mapped
++        old_pos = alignment > 0 ? Common::AlignUp<std::size_t>(old_pos, alignment) : old_pos;
++        if (old_pos + size > buffer_size) {
++            old_pos = 0;
++            window_old_wraps++;
++        }
++        if (!ring_given_up) {
++            return MapRing(size, alignment);
++        }
++    }
+ 
+     if (alignment > 0) {
+         buffer_pos = Common::AlignUp<std::size_t>(buffer_pos, alignment);
+     }
+ 
+     bool invalidate = false;
++    const auto start = Clock::now();
+     if (buffer_pos + size > buffer_size) {
+         buffer_pos = 0;
+         invalidate = true;
+@@ -90,6 +499,13 @@
+             glMapBufferRange(gl_target, buffer_pos, buffer_size - buffer_pos, flags));
+         mapped_offset = buffer_pos;
+     }
++    window_drains += invalidate;
++    if (invalidate && stats_slot >= 0) {
++        stream_stats[stats_slot].wraps++;
++        stream_stats[stats_slot].drains++;
++        stream_stats[stats_slot].wrap_ns += static_cast<unsigned long long>(
++            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
++    }
+ 
+     return std::make_tuple(mapped_ptr + buffer_pos - mapped_offset, buffer_pos, invalidate);
+ }
+@@ -105,7 +521,54 @@
+         glUnmapBuffer(gl_target);
+     }
+ 
++    if (stats_slot >= 0) {
++        stream_stats[stats_slot].bytes += static_cast<unsigned long long>(size);
++    }
++    window_bytes += static_cast<u64>(size);
++    if (stats_slot >= 0) {
++        if (frame_bytes_frame != current_frame) {
++            frame_bytes_frame = current_frame;
++            frame_bytes = 0;
++        }
++        frame_bytes += static_cast<u64>(size);
++    }
++    old_pos += size;
+     buffer_pos += size;
+ }
+ 
++void OGLStreamBuffer::ReviewRing() {
++    const u64 frames = current_frame - window_start;
++    const u64 size = static_cast<u64>(buffer_size);
++    if (!ring_given_up) {
++        // Waiting for the GPU more often than the buffer would have been re-mapped without the
++        // ring (each re-map a wait as well), the ring is let go
++        if (window_drains > window_old_wraps) {
++            ring_given_up = true;
++            // The next chunk re-maps the buffer as without the ring, and callers write anew
++            // what they keep bound
++            buffer_pos = buffer_size;
++            LOG_INFO(Render_OpenGL,
++                     "Stream buffer {}: {} waits for the GPU in {} frames for {} KiB of data, "
++                     "back to re-mapping when full",
++                     stats_slot >= 0 ? stream_stats[stats_slot].name : TargetName(gl_target),
++                     window_drains, frames, window_bytes / 1024);
++        }
++    } else if (window_bytes * 2 <= frames * size) {
++        // Half the buffer or less a frame: well within what the ring takes without waiting.
++        // What the re-mapped buffer still holds may be read by the GPU work of this very frame,
++        // so the first segment taken waits for all of it, once.
++        ring_given_up = false;
++        left_in_frame.fill(current_frame);
++        run_first = segment = SEGMENTS - 1;
++        buffer_pos = buffer_size;
++        LOG_INFO(Render_OpenGL, "Stream buffer {}: {} KiB in {} frames, a ring again",
++                 stats_slot >= 0 ? stream_stats[stats_slot].name : TargetName(gl_target),
++                 window_bytes / 1024, frames);
++    }
++    window_start = current_frame;
++    window_bytes = 0;
++    window_drains = 0;
++    window_old_wraps = 0;
++}
++
+ } // namespace OpenGL
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_stream_buffer.h b/src/video_core/renderer_opengl/gl_stream_buffer.h
+--- a/src/video_core/renderer_opengl/gl_stream_buffer.h	2026-12-06 03:03:11.197598155 +0000
++++ b/src/video_core/renderer_opengl/gl_stream_buffer.h	2026-12-07 05:15:36.218929777 +0000
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include <array>
+ #include <tuple>
+ #include "video_core/renderer_opengl/gl_resource_manager.h"
+ 
+@@ -13,8 +14,9 @@
+ 
+ class OGLStreamBuffer : private NonCopyable {
+ public:
++    /// label: the name in PEEL_GL_STREAM_STATS logs (the kind of buffer when not given)
+     explicit OGLStreamBuffer(Driver& driver, GLenum target, GLsizeiptr size,
+-                             bool prefer_coherent = false);
++                             bool prefer_coherent = false, const char* label = nullptr);
+     ~OGLStreamBuffer();
+ 
+     GLuint GetHandle() const;
+@@ -32,18 +34,71 @@
+ 
+     void Unmap(GLsizeiptr size);
+ 
++    /// Once a VBlank, where its image has been composed (the render thread) or drawn for the
++    /// frontend's swap (no render thread): notes the end of a frame of GPU work for
++    /// PEEL_GL_STREAM_RING (a fence that costs no extra submission, the work is flushed there
++    /// anyway) and, with PEEL_GL_STREAM_STATS=1, logs what the stream buffers took every 300
++    /// VBlanks.
++    static void NoteFrame();
++
+ private:
++    /// Eight: a frame can take up to seven eighths of a buffer without waiting (the segment
++    /// it starts in may still be read by the frame before)
++    static constexpr int SEGMENTS = 8;
++    static constexpr u64 NEVER = ~u64{0};
++
++    /// PEEL_GL_STREAM_RING=1: a persistently mapped buffer is used as a ring of segments.
++    /// A segment is written again only once the GPU is done with the frame in which it was
++    /// last left (the fence of that frame, made where the frame is flushed anyway), instead
++    /// of re-mapping the whole buffer with INVALIDATE: for a persistent mapping that makes
++    /// Panfrost flush and wait for every job using the buffer, so the GPU runs dry and the
++    /// thread that records the next jobs waits with it. Callers are told "invalidated" at
++    /// each change of segment, so that what stays bound (uniforms, lookup tables) is written
++    /// anew in the new segment and nothing recorded later reads a segment once it is left.
++    /// A chunk larger than a segment (a small buffer) takes several in a row. A frame that
++    /// goes through the whole ring waits once for all the GPU work so far and then has the
++    /// whole ring again, so it never waits more often than without the ring.
++    std::tuple<u8*, GLintptr, bool> MapRing(GLsizeiptr size, GLintptr alignment);
++    /// Waits until the GPU is done with a segment; true if it was in use at all
++    bool WaitSegment(int segment);
++    /// Every WINDOW_FRAMES: a ring that waited for the GPU more often than the buffer would
++    /// have been re-mapped without it (a data-heavy game) goes back to re-mapping, and back
++    /// to the ring once the data is down to half the buffer a frame
++    void ReviewRing();
++    static constexpr u64 WINDOW_FRAMES = 60;
++
+     OGLBuffer gl_buffer;
+     GLenum gl_target;
+ 
+     bool coherent = false;
+     bool persistent = false;
++    bool ring = false;
+ 
+     GLintptr buffer_pos = 0;
+     GLsizeiptr buffer_size = 0;
+     GLintptr mapped_offset = 0;
+     GLsizeiptr mapped_size = 0;
+     u8* mapped_ptr = nullptr;
++
++    GLsizeiptr segment_size = 0;
++    /// The segments in use: run_first..segment
++    int run_first = 0;
++    int segment = 0;
++    /// The frame in which each segment was last left, NEVER for one not in use
++    std::array<u64, SEGMENTS> left_in_frame{};
++
++    bool ring_given_up = false;
++    u64 window_start = 0;
++    u64 window_bytes = 0;
++    u64 window_drains = 0;
++    u64 window_old_wraps = 0;
++    /// Where buffer_pos would be without the ring
++    GLintptr old_pos = 0;
++    /// PEEL_GL_STREAM_STATS=1: what was written in frame frame_bytes_frame
++    u64 frame_bytes = 0;
++    u64 frame_bytes_frame = 0;
++
++    int stats_slot = -1;
+ };
+ 
+ } // namespace OpenGL
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp	2026-12-06 03:03:11.197716824 +0000
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp	2026-12-07 05:15:43.235539382 +0000
+@@ -2,12 +2,14 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <cstdlib>
+ #include "common/scope_exit.h"
+ #include "common/settings.h"
+ #include "video_core/custom_textures/material.h"
+ #include "video_core/renderer_base.h"
+ #include "video_core/renderer_opengl/gl_driver.h"
+ #include "video_core/renderer_opengl/gl_pass_stats.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_state.h"
+ #include "video_core/renderer_opengl/gl_texture_mailbox.h"
+ #include "video_core/renderer_opengl/gl_texture_runtime.h"
+@@ -127,6 +129,17 @@
+         draw_fbos[i].Create();
+         read_fbos[i].Create();
+     }
++    // 1: 3D scenes (targets drawn with depth) that are only shown shrunk are drawn at the size
++    // they are shown at. 2: every target shown only shrunk, post-processing ones too.
++    const char* half = std::getenv("AZAHAR_GL_HALF_SCALE_TARGETS");
++    half_scale_targets = half && (half[0] == '1' || half[0] == '2');
++    half_scale_without_depth = half && half[0] == '2';
++    if (half_scale_targets) {
++        LOG_INFO(Render_OpenGL,
++                 "Render targets shown only shrunk are rendered at half scale ({}) "
++                 "(AZAHAR_GL_HALF_SCALE_TARGETS)",
++                 half_scale_without_depth ? "all of them" : "3D scenes, drawn with depth");
++    }
+ }
+ 
+ TextureRuntime::~TextureRuntime() = default;
+@@ -365,7 +378,7 @@
+     GLenum filter = GL_NEAREST;
+     if (blit.native_src_rect) {
+         const auto& guest = *blit.native_src_rect;
+-        if (!source.res_scale.IsNative()) {
++        if (!source.IsUnscaled()) {
+             // Resolve the requested region into the surface's existing guest-size texture.
+             // Filtering a 4:1 (or fractional) host rectangle directly only reads the middle
+             // samples, rather than the four guest pixels of the PICA box filter.
+@@ -378,6 +391,27 @@
+         src = guest;
+         filter = GL_LINEAR; // A 2:1 linear blit averages the four guest texels.
+     }
++    if (PresentSkip::NoPreload() && buffer_mask == GL_COLOR_BUFFER_BIT && &source != &dest &&
++        dest.texture_type == TextureType::Texture2D && dest.sample_count <= 1 &&
++        !dest.IsCustom()) {
++        // PEEL_GL_NO_PRELOAD_FULL_OVERWRITE: a blit into all of the destination level (its
++        // image is GetScaledWidth x GetScaledHeight, see Surface) clears it first, without a
++        // scissor (off here), so that a tiler does not load what it held into its tiles
++        const u32 level_width = std::max(dest.GetScaledWidth() >> blit.dst_level, 1u);
++        const u32 level_height = std::max(dest.GetScaledHeight() >> blit.dst_level, 1u);
++        const auto& d = blit.dst_rect;
++        if (std::min(d.left, d.right) == 0 && std::max(d.left, d.right) == level_width &&
++            std::min(d.bottom, d.top) == 0 && std::max(d.bottom, d.top) == level_height) {
++            state.color_mask.red_enabled = true;
++            state.color_mask.green_enabled = true;
++            state.color_mask.blue_enabled = true;
++            state.color_mask.alpha_enabled = true;
++            state.Apply();
++            glClear(GL_COLOR_BUFFER_BIT);
++            PresentSkip::counts.clears_blit++;
++            PresentSkip::counts.clear_px += u64{level_width} * level_height;
++        }
++    }
+     glBlitFramebuffer(src.left, src.bottom, src.right, src.top, blit.dst_rect.left,
+                       blit.dst_rect.bottom, blit.dst_rect.right, blit.dst_rect.top, buffer_mask,
+                       filter);
+@@ -417,7 +451,8 @@
+         texture_type == VideoCore::TextureType::CubeMap ? GL_TEXTURE_CUBE_MAP : GL_TEXTURE_2D;
+ 
+     textures[0] = MakeHandle(target, width, height, levels, 1, tuple, DebugName(false));
+-    if (!res_scale.IsNative()) {
++    // (A half scale target at 1x is smaller than the guest image and needs its own image too)
++    if (!IsUnscaled()) {
+         textures[1] = MakeHandle(target, GetScaledWidth(), GetScaledHeight(), levels, 1, tuple,
+                                  DebugName(true, false));
+     }
+@@ -513,7 +548,10 @@
+         .src_rect = upload.texture_rect,
+         .dst_rect = Scaling().Rect(upload.texture_rect),
+     };
+-    if (!res_scale.IsNative() && !runtime->blit_helper.Filter(*this, blit)) {
++    // The texture filters scale by res_scale on both axes; a half scale image is filled the
++    // plain way
++    if (!IsUnscaled() &&
++        (half_scale_x || half_scale_y || !runtime->blit_helper.Filter(*this, blit))) {
+         BlitScale(blit, true);
+     }
+ }
+@@ -572,8 +610,8 @@
+     const u32 unscaled_height = download.texture_rect.GetHeight();
+     glPixelStorei(GL_UNPACK_ROW_LENGTH, unscaled_width);
+ 
+-    // Scale down upscaled data before downloading it
+-    if (!res_scale.IsNative()) {
++    // Scale down upscaled data (or up, half scale data) before downloading it
++    if (!IsUnscaled()) {
+         const VideoCore::TextureBlit blit = {
+             .src_level = download.texture_level,
+             .dst_level = download.texture_level,
+@@ -735,6 +773,7 @@
+                          const Surface* color, const Surface* depth)
+     : VideoCore::FramebufferParams{params},
+       res_scale{color ? color->res_scale : (depth ? depth->res_scale : Common::ResolutionScale{})},
++      scale{color ? color->Scaling() : (depth ? depth->Scaling() : VideoCore::SurfaceScale{})},
+       sample_count{color ? color->sample_count : (depth ? depth->sample_count : 1u)} {
+ 
+     if (shadow_rendering && !color) {
+@@ -840,6 +879,14 @@
+ 
+ Sampler::~Sampler() = default;
+ 
++bool DebugScope::LabelWanted() {
++    static const bool skip_unused = [] {
++        const char* env = std::getenv("AZAHAR_GL_INVALIDATE_MEMO");
++        return env && env[0] == '1' && env[1] == '\0';
++    }();
++    return !skip_unused || Settings::values.renderer_debug.GetValue();
++}
++
+ DebugScope::DebugScope(TextureRuntime& runtime, Common::Vec4f, std::string_view label)
+     : local_scope_depth{Settings::values.renderer_debug ? global_scope_depth++ : 0} {
+     if (!Settings::values.renderer_debug) {
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_texture_runtime.h b/src/video_core/renderer_opengl/gl_texture_runtime.h
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.h	2026-12-06 03:03:11.197883651 +0000
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.h	2026-12-07 05:15:36.219514334 +0000
+@@ -66,9 +66,23 @@
+     /// Returns true if the provided pixel format cannot be used natively by the runtime.
+     bool NeedsConversion(const Surface& surface) const;
+ 
+-    /// Returns true if surfaces may have half the resolution scale along an axis
++    /// Returns true if surfaces may have half the resolution scale along an axis. Off unless
++    /// AZAHAR_GL_HALF_SCALE_TARGETS=1: render targets that the game only ever shows shrunk to
++    /// half size (its own anti-aliasing) are then rendered at that half size.
+     bool SupportsHalfScaleTargets() const noexcept {
+-        return false;
++        return half_scale_targets;
++    }
++
++    /// Also without upscaling (half of 1x). Every surface here keeps a guest-size image next
++    /// to the one drawn to whenever the two differ in size, so nothing takes 1x to mean
++    /// "drawn at the guest size" once IsUnscaled() is what is asked.
++    bool SupportsHalfScaleTargetsBelowNative() const noexcept {
++        return half_scale_targets;
++    }
++
++    /// Also targets never drawn with a depth buffer (AZAHAR_GL_HALF_SCALE_TARGETS=2)
++    bool HalfScaleTargetsWithoutDepth() const noexcept {
++        return half_scale_without_depth;
+     }
+ 
+     /// Maps an internal staging buffer of the provided size of pixel uploads/downloads
+@@ -130,6 +144,8 @@
+     std::vector<u8> staging_buffer;
+     std::array<OGLFramebuffer, 3> draw_fbos;
+     std::array<OGLFramebuffer, 3> read_fbos;
++    bool half_scale_targets{};
++    bool half_scale_without_depth{};
+ };
+ 
+ class Surface : public VideoCore::SurfaceBase {
+@@ -209,7 +225,7 @@
+ 
+     /// Host pixels per guest pixel of the attachments, along each axis
+     [[nodiscard]] VideoCore::SurfaceScale Scaling() const noexcept {
+-        return {res_scale};
++        return scale;
+     }
+ 
+     [[nodiscard]] u32 Samples() const noexcept {
+@@ -230,6 +246,8 @@
+ 
+ private:
+     Common::ResolutionScale res_scale;
++    /// res_scale with the half scale of the attachments (colour and depth always share it)
++    VideoCore::SurfaceScale scale{};
+     u32 sample_count{1};
+     std::array<GLuint, 4> attachments{};
+     OGLFramebuffer framebuffer;
+@@ -259,11 +277,16 @@
+     template <typename... T>
+     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f color,
+                         fmt::format_string<T...> format, T... args)
+-        : DebugScope{runtime, color, fmt::format(format, std::forward<T>(args)...)} {}
++        : DebugScope{runtime, color,
++                     LabelWanted() ? fmt::format(format, std::forward<T>(args)...) : std::string{}} {}
+     explicit DebugScope(TextureRuntime& runtime, Common::Vec4f, std::string_view label);
+     ~DebugScope();
+ 
+ private:
++    /// Whether the label is looked at (renderer_debug). With AZAHAR_GL_INVALIDATE_MEMO=1 a
++    /// label nobody looks at is not made; otherwise it is made as before.
++    static bool LabelWanted();
++
+     inline static GLuint global_scope_depth = 0;
+     const GLuint local_scope_depth{};
+ };
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/renderer_opengl.cpp b/src/video_core/renderer_opengl/renderer_opengl.cpp
+--- a/src/video_core/renderer_opengl/renderer_opengl.cpp	2026-12-06 03:03:11.198023019 +0000
++++ b/src/video_core/renderer_opengl/renderer_opengl.cpp	2026-12-07 05:15:43.235959213 +0000
+@@ -14,10 +14,12 @@
+ #include "video_core/gl_render_thread.h"
+ #include "video_core/pica/pica_core.h"
+ #include "video_core/renderer_opengl/gl_pass_stats.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_state.h"
+ #include "video_core/renderer_opengl/gl_texture_mailbox.h"
+ #include "video_core/renderer_opengl/post_processing_opengl.h"
+ #include "video_core/renderer_opengl/renderer_opengl.h"
++#include "video_core/renderer_opengl/gl_stream_buffer.h"
+ #include "video_core/shader/generator/glsl_shader_gen.h"
+ 
+ #include "video_core/host_shaders/opengl_present_anaglyph_frag.h"
+@@ -156,6 +158,8 @@
+     }
+ #endif
+ 
++    // Without the render thread the VBlank ends here (ComposeFrame does it otherwise)
++    OGLStreamBuffer::NoteFrame();
+     system.perf_stats->EndSwap();
+     EndFrame();
+     prev_state.Apply();
+@@ -171,10 +175,50 @@
+     OpenGLState prev_state = OpenGLState::GetCurState();
+     state.Apply();
+ 
++    // PEEL_GL_SKIP_UNCHANGED_PRESENT: a shader or background colour change asked for is a
++    // change of the image (looked at before RenderScreenshot, which can take it up)
++    const bool skip_unchanged = PresentSkip::SkipUnchanged();
++    const bool settings_pending = skip_unchanged && (settings.shader_update_requested.load() ||
++                                                     settings.bg_color_update_requested.load());
++
+     PrepareRendertarget();
+     RenderScreenshot();
+ 
+     const Layout::FramebufferLayout layout = render_window.GetFramebufferLayout();
++    if (skip_unchanged) {
++        // The screens are the same surfaces as for the image composed last, none of them
++        // written to since (their modification ticks, unique to a surface then, see
++        // SurfaceBase), shown the same way, and that image is still kept (ready or shown):
++        // composing it again would make the same image. It is left as it is. Whatever else
++        // (a screen loaded from memory, a setting asked to change) is composed as before.
++        PresentSkip::counts.composes++;
++        ComposeKey key;
++        const bool keyed = !settings_pending && MakeComposeKey(layout, key);
++        bool same = false;
++        if (keyed && last_compose_key_valid &&
++            std::memcmp(&key, &last_compose_key, sizeof(key)) == 0) {
++            std::scoped_lock lock{thread_frame_mutex};
++            same = last_compose_index >= 0 && (last_compose_index == thread_frame_ready ||
++                                               last_compose_index == thread_frame_shown);
++        }
++        if (same) {
++            PresentSkip::counts.composes_skipped++;
++            PresentSkip::counts.compose_px_skipped += u64{layout.width} * layout.height;
++            // (The VBlank's other work goes to the GPU now, as after a composed image)
++            glFlush();
++            state.draw.draw_framebuffer = 0;
++            PassStats::EndFrame();
++            OGLStreamBuffer::NoteFrame();
++            EndGpuFrame();
++            prev_state.Apply();
++            rasterizer.TickFrame();
++            return;
++        }
++        last_compose_key_valid = keyed;
++        if (keyed) {
++            last_compose_key = key;
++        }
++    }
+     int index = 0;
+     {
+         std::scoped_lock lock{thread_frame_mutex};
+@@ -182,6 +226,9 @@
+             index++;
+         }
+     }
++    if (skip_unchanged) {
++        last_compose_index = index;
++    }
+     ThreadFrame& frame = thread_frames[index];
+     if (frame.fence) {
+         glDeleteSync(frame.fence);
+@@ -211,9 +258,11 @@
+     {
+         std::scoped_lock lock{thread_frame_mutex};
+         frame.fence = fence;
++        frame.serial = ++compose_serial;
+         thread_frame_ready = index;
+     }
+     PassStats::EndFrame();
++    OGLStreamBuffer::NoteFrame();
+ 
+     EndGpuFrame();
+     prev_state.Apply();
+@@ -252,6 +301,27 @@
+             thread_frame_left_last = false;
+         }
+     }
++    // PEEL_GL_SKIP_UNCHANGED_PRESENT: the image to show is the one the frontend was handed
++    // last and shows (the same image, not composed into since: the render thread composes only
++    // into an image neither ready nor shown): the frontend is asked to show it once more
++    // instead of being handed a copy of it. Where it cannot, copied as before.
++    const bool skip_unchanged = PresentSkip::SkipUnchanged();
++    if (skip_unchanged && thread_frame_shown >= 0) {
++        PresentSkip::counts.presents++;
++        const ThreadFrame& frame = thread_frames[thread_frame_shown];
++        if (thread_frame_shown == presented_index && frame.serial == presented_serial) {
++            if (PresentSkip::hooks.repeat && PresentSkip::hooks.repeat()) {
++                PresentSkip::counts.presents_repeated++;
++                PresentSkip::counts.present_px_skipped += u64{frame.width} * frame.height;
++                return;
++            }
++            PresentSkip::counts.repeats_refused++;
++        }
++    }
++    // (Whether the frontend is to show what it is handed now, to know what it shows)
++    const bool will_show =
++        skip_unchanged && PresentSkip::hooks.will_show && PresentSkip::hooks.will_show();
++
+     render_window.SetupFramebuffer();
+     if (thread_frame_shown >= 0) {
+         const ThreadFrame& frame = thread_frames[thread_frame_shown];
+@@ -266,6 +336,15 @@
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                frame.texture.handle, 0);
+         glDisable(GL_SCISSOR_TEST);
++        if (PresentSkip::NoPreload()) {
++            // PEEL_GL_NO_PRELOAD_FULL_OVERWRITE: the copy overwrites all the frontend shows of
++            // its framebuffer (frame.width x frame.height is the size handed to it); cleared
++            // first, all of it, so that a tiler does not load the old contents into its tiles.
++            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++            glClear(GL_COLOR_BUFFER_BIT);
++            PresentSkip::counts.clears_present++;
++            PresentSkip::counts.clear_px += u64{frame.width} * frame.height;
++        }
+         glBlitFramebuffer(0, 0, frame.width, frame.height, 0, 0, frame.width, frame.height,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+@@ -274,6 +353,67 @@
+         glClear(GL_COLOR_BUFFER_BIT);
+     }
+     render_window.SwapBuffers();
++    if (skip_unchanged) {
++        if (will_show && thread_frame_shown >= 0) {
++            presented_index = thread_frame_shown;
++            presented_serial = thread_frames[thread_frame_shown].serial;
++        } else {
++            presented_index = -1;
++        }
++    }
++}
++
++bool RendererOpenGL::MakeComposeKey(const Layout::FramebufferLayout& layout,
++                                    ComposeKey& key) {
++    // (Compared byte for byte: padding zeroed, and a float that is not bit for bit the same
++    // counts as a change)
++    std::memset(&key, 0, sizeof(key));
++    for (std::size_t i = 0; i < screen_infos.size(); i++) {
++        const ScreenInfo& info = screen_infos[i];
++        if (info.display_tick == 0) {
++            return false; // loaded from memory (or a colour fill): taken as changed
++        }
++        ComposeKey::Screen& screen = key.screens[i];
++        screen.texture = info.display_texture;
++        screen.tick = info.display_tick;
++        screen.left = info.display_texcoords.left;
++        screen.top = info.display_texcoords.top;
++        screen.right = info.display_texcoords.right;
++        screen.bottom = info.display_texcoords.bottom;
++        screen.width = info.texture.width;
++        screen.height = info.texture.height;
++        screen.format = static_cast<u32>(info.texture.format);
++    }
++    const auto rect = [](u32* to, const Common::Rectangle<u32>& from) {
++        to[0] = from.left;
++        to[1] = from.top;
++        to[2] = from.right;
++        to[3] = from.bottom;
++    };
++    key.width = layout.width;
++    key.height = layout.height;
++    key.top_enabled = layout.top_screen_enabled;
++    key.bottom_enabled = layout.bottom_screen_enabled;
++    key.rotated = layout.is_rotated;
++    key.additional_enabled = layout.additional_screen_enabled;
++    key.additional_is_bottom = layout.additional_screen_is_bottom;
++    rect(key.top, layout.top_screen);
++    rect(key.bottom, layout.bottom_screen);
++    rect(key.additional, layout.additional_screen);
++    key.top_opacity = layout.top_opacity;
++    key.bottom_opacity = layout.bottom_opacity;
++    key.cardboard_top = static_cast<int>(layout.cardboard.top_screen_right_eye);
++    key.cardboard_bottom = static_cast<int>(layout.cardboard.bottom_screen_right_eye);
++    key.render_3d = static_cast<u32>(layout.render_3d_mode);
++    key.filter = static_cast<u32>(Settings::values.filter_mode.GetValue());
++    key.mono_eye = static_cast<u32>(Settings::values.mono_render_option.GetValue());
++    key.swap_screen = Settings::values.swap_screen.GetValue();
++    key.swap_eyes = Settings::values.swap_eyes_3d.GetValue();
++    key.upscaling_bottom = Settings::values.screen_upscaling_bottom.GetValue();
++    key.sharpness = static_cast<u32>(Settings::values.screen_upscaling_sharpness.GetValue());
++    key.scale = GetResolutionScaleFactor().Factor();
++    key.shader = shader.handle;
++    return true;
+ }
+ 
+ void RendererOpenGL::LimitFramesAheadOfGpu() {
+@@ -429,6 +569,7 @@
+         // Reset the screen info's display texture to its own permanent texture
+         screen_info.display_texture = screen_info.texture.resource.handle;
+         screen_info.display_texcoords = Common::Rectangle<f32>(0.f, 0.f, 1.f, 1.f);
++        screen_info.display_tick = 0; // (loaded anew: never the same)
+ 
+         rasterizer.FlushRegion(framebuffer_addr, framebuffer.stride * framebuffer.height);
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/renderer_opengl.h b/src/video_core/renderer_opengl/renderer_opengl.h
+--- a/src/video_core/renderer_opengl/renderer_opengl.h	2026-12-05 04:09:52.000000000 +0000
++++ b/src/video_core/renderer_opengl/renderer_opengl.h	2026-12-07 05:15:43.236563670 +0000
+@@ -38,6 +38,9 @@
+     GLuint display_texture;
+     Common::Rectangle<float> display_texcoords;
+     TextureInfo texture;
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT: the modification tick of the cache surface shown (see
++    /// RasterizerOpenGL::AccelerateDisplay), 0 when it was loaded from memory instead
++    u64 display_tick{};
+ };
+ 
+ class RendererOpenGL : public VideoCore::RendererBase {
+@@ -140,6 +143,8 @@
+         GLsync fence{};
+         u32 width{};
+         u32 height{};
++        /// PEEL_GL_SKIP_UNCHANGED_PRESENT: counts the times an image was composed into it
++        u64 serial{};
+     };
+     std::array<ThreadFrame, 3> thread_frames;
+     std::mutex thread_frame_mutex;
+@@ -150,6 +155,35 @@
+     /// Of the frontend's context, made and used on the emulation thread only (framebuffer
+     /// objects are not shared between contexts). Goes with that context.
+     GLuint present_read_framebuffer{};
++
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT (see ComposeFrame): what the image composed last was
++    /// made of, and which image it is (render thread)
++    struct ComposeKey {
++        struct Screen {
++            GLuint texture;
++            u64 tick;
++            float left, top, right, bottom;
++            u32 width, height;
++            u32 format;
++        };
++        std::array<Screen, 3> screens;
++        u32 width, height;
++        bool top_enabled, bottom_enabled, rotated, additional_enabled, additional_is_bottom;
++        u32 top[4], bottom[4], additional[4];
++        float top_opacity, bottom_opacity;
++        int cardboard_top, cardboard_bottom;
++        u32 render_3d, filter, mono_eye, swap_screen, swap_eyes, upscaling_bottom, sharpness;
++        float scale;
++        GLuint shader;
++    };
++    bool MakeComposeKey(const Layout::FramebufferLayout& layout, ComposeKey& key);
++    ComposeKey last_compose_key{};
++    bool last_compose_key_valid{};
++    int last_compose_index{-1};
++    u64 compose_serial{};
++    /// (Emulation thread) the image the frontend was handed last and shows, if it does
++    int presented_index{-1};
++    u64 presented_serial{};
+ };
+ 
+ } // namespace OpenGL
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_vulkan/vk_texture_runtime.h b/src/video_core/renderer_vulkan/vk_texture_runtime.h
+--- a/src/video_core/renderer_vulkan/vk_texture_runtime.h	2026-12-06 03:03:11.198195587 +0000
++++ b/src/video_core/renderer_vulkan/vk_texture_runtime.h	2026-12-07 05:15:36.220001429 +0000
+@@ -208,6 +208,17 @@
+         return true;
+     }
+ 
++    /// Half scale only with upscaling: the surfaces here take a native scale to mean the
++    /// guest size
++    bool SupportsHalfScaleTargetsBelowNative() const noexcept {
++        return false;
++    }
++
++    /// Every target shown only shrunk is drawn at half scale, as before
++    bool HalfScaleTargetsWithoutDepth() const noexcept {
++        return true;
++    }
++
+     /// A blit that fills all of a surface is not recorded at once. Games move an image
+     /// through several buffers before it is shown (Luigi's Mansion: Dark Moon five times a
+     /// frame, each the size of half its picture), and most of what that makes is read only
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
+--- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp	2026-12-06 03:03:11.198385688 +0000
++++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp	2026-12-07 05:15:36.220186516 +0000
+@@ -2,7 +2,9 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <cstddef>
+ #include "common/trace_markers.h"
++#include "video_core/shader/generator/shader_uniforms.h"
+ #include "video_core/shader/generator/glsl_fs_shader_gen.h"
+ 
+ namespace Pica::Shader::Generator::GLSL {
+@@ -68,6 +70,7 @@
+     vec3 spot_direction;
+     float dist_atten_bias;
+     float dist_atten_scale;
++    float dist_zero_from;
+ };
+ layout (binding = 2, std140) uniform fs_data {
+     int framebuffer_scale;
+@@ -284,6 +287,7 @@
+     case Source::PreviousBuffer:
+         return "combiner_buffer";
+     case Source::Constant:
++        if (profile.gl_direct_fs_uniforms) return fmt::format("PeelConstColor({})", tev_index);
+         return fmt::format("const_color[{}]", tev_index);
+     case Source::Previous:
+         return "combiner_output";
+@@ -670,7 +674,14 @@
+     // Write the code to emulate each enabled light
+     for (u32 light_index = 0; light_index < lighting.src_num; ++light_index) {
+         const auto& light_config = lighting.lights[light_index];
+-        const std::string light_src = fmt::format("light_src[{}]", light_config.num.Value());
++        const std::string light_src = profile.gl_direct_fs_uniforms
++            ? fmt::format("peel_light_{}", light_index)
++            : fmt::format("light_src[{}]", light_config.num.Value());
++        if (profile.gl_direct_fs_uniforms) {
++            // Load once per light instead of repeatedly inlining the complete struct.
++            out += fmt::format("LightSrc {} = PeelLight({});\n", light_src,
++                               light_config.num.Value());
++        }
+ 
+         // Compute light vector (directional or positional)
+         const bool legacy_shaders =
+@@ -690,6 +701,17 @@
+             out += "light_vector = normalize(light_vector);\n";
+         }
+ 
++        // A distance attenuation of zero cancels both RGB contributions. Fresnel alpha
++        // from the last slot is independent of attenuation and must still be evaluated.
++        const bool fresnel_alpha = light_index + 1 == lighting.src_num && lighting.lut_fr.enable &&
++            (lighting.enable_primary_alpha || lighting.enable_secondary_alpha) &&
++            LightingRegs::IsLightingSamplerSupported(lighting.config, LightingRegs::LightingSampler::Fresnel);
++        const bool bounded = profile.gl_light_bounds && light_config.dist_atten_enable && !fresnel_alpha;
++        if (bounded) {
++            out += fmt::format("{{ float dist_coord = clamp({0}.dist_atten_scale * light_distance + "
++                               "{0}.dist_atten_bias, 0.0, 1.0);\n"
++                               "if (!(dist_coord >= {0}.dist_zero_from)) {{\n", light_src);
++        }
+         out += fmt::format("spot_dir = {}.spot_direction;\n", light_src);
+         out += "half_vector = normalize(view) + light_vector;\n";
+ 
+@@ -731,7 +753,7 @@
+                                                   "+ {}.dist_atten_bias, 0.0, 1.0)",
+                                                   light_src, light_src, light_src);
+             const auto sampler = LightingRegs::DistanceAttenuationSampler(light_config.num);
+-            dist_atten = fmt::format("LookupLightingLUTUnsigned({}, {})", sampler, index);
++            dist_atten = fmt::format("LookupLightingLUTUnsigned({}, {})", sampler, bounded ? "dist_coord" : index);
+         }
+ 
+         if ((light_config.geometric_factor_0 && spec0_used) ||
+@@ -865,6 +887,9 @@
+             out += fmt::format("specular_sum.rgb += {} * (clamp_highlights * {} * {}){};\n", term,
+                                dist_atten, spot_atten, shadow_secondary);
+         }
++        if (bounded) {
++            out += "} }\n";
++        }
+     }
+ 
+     // Apply shadow attenuation to alpha components if enabled
+@@ -1401,9 +1426,75 @@
+     }
+ }
+ 
++
++// Same FSUniformData bit patterns, delivered through ordinary uniforms so GLES
++// drivers can place frequently used words in their fast uniform registers.
++static std::string DirectFSUniformBlock() {
++    const std::string original{FSUniformBlockDef};
++    const auto at = original.find("layout (binding = 2, std140) uniform fs_data");
++    ASSERT(at != std::string::npos);
++    std::string result = original.substr(0, at);
++    result += fmt::format("uniform highp uvec4 peel_fs_raw[{}];\n", sizeof(FSUniformData) / 16);
++    const auto value = [](std::size_t offset, unsigned components, std::string_view conversion) {
++        constexpr std::string_view lanes{"xyzw"};
++        ASSERT(offset % 4 == 0 && offset % 16 / 4 + components <= 4);
++        return fmt::format("{}(peel_fs_raw[{}].{})", conversion, offset / 16,
++                           lanes.substr(offset % 16 / 4, components));
++    };
++    const auto field = [&](std::string_view name, std::size_t offset, unsigned components,
++                           std::string_view conversion) {
++        result += fmt::format("#define {} ({})\n", name, value(offset, components, conversion));
++    };
++#define PEEL_INT(name) field(#name, offsetof(FSUniformData, name), 1, "int")
++#define PEEL_FLOAT(name, n) field(#name, offsetof(FSUniformData, name), n, "uintBitsToFloat")
++    PEEL_INT(framebuffer_scale); PEEL_INT(alphatest_ref);
++    PEEL_FLOAT(depth_scale, 1); PEEL_FLOAT(depth_offset, 1);
++    PEEL_FLOAT(shadow_bias_constant, 1); PEEL_FLOAT(shadow_bias_linear, 1);
++    PEEL_INT(scissor_x1); PEEL_INT(scissor_y1); PEEL_INT(scissor_x2); PEEL_INT(scissor_y2);
++    PEEL_INT(fog_lut_offset); PEEL_INT(proctex_noise_lut_offset);
++    PEEL_INT(proctex_color_map_offset); PEEL_INT(proctex_alpha_map_offset);
++    PEEL_INT(proctex_lut_offset); PEEL_INT(proctex_diff_lut_offset);
++    PEEL_FLOAT(proctex_bias, 1); PEEL_INT(shadow_texture_bias);
++    PEEL_FLOAT(fog_color, 3); PEEL_FLOAT(proctex_noise_f, 2);
++    PEEL_FLOAT(proctex_noise_a, 2); PEEL_FLOAT(proctex_noise_p, 2);
++    PEEL_FLOAT(lighting_global_ambient, 3); PEEL_FLOAT(tev_combiner_buffer_color, 4);
++    PEEL_FLOAT(tex_lod_bias, 3); PEEL_FLOAT(blend_color, 4);
++#undef PEEL_INT
++#undef PEEL_FLOAT
++
++    const auto array = [&](std::string_view name, std::size_t offset,
++                           std::string_view type, std::string_view conversion) {
++        result += fmt::format("{} {}(int i) {{ return {}(peel_fs_raw[{}+i]); }}\n",
++                              type, name, conversion, offset / 16);
++    };
++    array("PeelLutGroup", offsetof(FSUniformData, lighting_lut_offset), "ivec4", "ivec4");
++    array("PeelConstColor", offsetof(FSUniformData, const_color), "vec4", "uintBitsToFloat");
++    array("PeelBorderColor", offsetof(FSUniformData, tex_border_color), "vec4", "uintBitsToFloat");
++    result += "LightSrc PeelLight(int i) { return LightSrc(";
++    const auto light_value = [&](std::size_t offset, unsigned components) {
++        constexpr std::string_view lanes{"xyzw"};
++        offset += offsetof(FSUniformData, light_src);
++        ASSERT(offset % 16 / 4 + components <= 4);
++        return fmt::format("uintBitsToFloat(peel_fs_raw[{}+i*{}].{})",
++                           offset / 16, sizeof(LightSrc) / 16,
++                           lanes.substr(offset % 16 / 4, components));
++    };
++    result += light_value(offsetof(LightSrc, specular_0), 3) + ",";
++    result += light_value(offsetof(LightSrc, specular_1), 3) + ",";
++    result += light_value(offsetof(LightSrc, diffuse), 3) + ",";
++    result += light_value(offsetof(LightSrc, ambient), 3) + ",";
++    result += light_value(offsetof(LightSrc, position), 3) + ",";
++    result += light_value(offsetof(LightSrc, position_length), 1) + ",";
++    result += light_value(offsetof(LightSrc, spot_direction), 3) + ",";
++    result += light_value(offsetof(LightSrc, dist_atten_bias), 1) + ",";
++    result += light_value(offsetof(LightSrc, dist_atten_scale), 1) + ",";
++    result += light_value(offsetof(LightSrc, dist_zero_from), 1) + "); }\n";
++    return result;
++}
++
+ void FragmentModule::DefineBindingsGL() {
+     // Uniform and texture buffers
+-    out += FSUniformBlockDef;
++    out += profile.gl_direct_fs_uniforms ? DirectFSUniformBlock() : FSUniformBlockDef;
+     out += "layout(binding = 3) uniform samplerBuffer texture_buffer_lut_lf;\n";
+     out += "layout(binding = 4) uniform samplerBuffer texture_buffer_lut_rg;\n";
+     out += "layout(binding = 5) uniform samplerBuffer texture_buffer_lut_rgba;\n\n";
+@@ -1496,6 +1587,13 @@
+ }
+ )";
+ 
++    if (profile.gl_direct_fs_uniforms) {
++        const std::string from = "lighting_lut_offset[lut_index >> 2][lut_index & 3]";
++        const auto at = out.find(from);
++        ASSERT(at != std::string::npos);
++        out.replace(at, from.size(), "PeelLutGroup(lut_index >> 2)[lut_index & 3]");
++    }
++
+     if (use_fragment_shader_barycentric) {
+         out += R"(
+ bool AreQuaternionsOpposite(vec4 qa, vec4 qb) {
+@@ -1763,21 +1861,24 @@
+     if (texture_unit < 3) {
+         const u32 texcoord_num =
+             texture_unit == 2 && config.texture.texture2_use_coord1 ? 1 : texture_unit;
++        const std::string border_color = profile.gl_direct_fs_uniforms
++            ? fmt::format("PeelBorderColor({})", texture_unit)
++            : fmt::format("tex_border_color[{}]", texture_unit);
+         if (config.texture.texture_border_color[texture_unit].enable_s) {
+             out += fmt::format(R"(
+                 if (texcoord{}.x < 0 || texcoord{}.x > 1) {{
+-                    return tex_border_color[{}];
++                    return {};
+                 }}
+                 )",
+-                               texcoord_num, texcoord_num, texture_unit);
++                               texcoord_num, texcoord_num, border_color);
+         }
+         if (config.texture.texture_border_color[texture_unit].enable_t) {
+             out += fmt::format(R"(
+                 if (texcoord{}.y < 0 || texcoord{}.y > 1) {{
+-                    return tex_border_color[{}];
++                    return {};
+                 }}
+                 )",
+-                               texcoord_num, texcoord_num, texture_unit);
++                               texcoord_num, texcoord_num, border_color);
+         }
+     }
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/shader/generator/profile.h b/src/video_core/shader/generator/profile.h
+--- a/src/video_core/shader/generator/profile.h	2026-12-06 03:03:11.198970787 +0000
++++ b/src/video_core/shader/generator/profile.h	2026-12-07 05:15:36.221169372 +0000
+@@ -45,6 +45,8 @@
+     /// console and are rounded to them after every stage. Texture coordinates, depth and
+     /// lighting keep high precision.
+     u8 gl_half_combiners{};
++    u8 gl_light_bounds{};
++    u8 gl_direct_fs_uniforms{};
+ 
+     u8 vk_disable_spirv_optimizer{};
+     u8 vk_use_spirv_generator{};
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/shader/generator/shader_uniforms.h b/src/video_core/shader/generator/shader_uniforms.h
+--- a/src/video_core/shader/generator/shader_uniforms.h	2026-12-06 03:03:11.199073687 +0000
++++ b/src/video_core/shader/generator/shader_uniforms.h	2026-12-07 05:15:36.221980326 +0000
+@@ -27,6 +27,8 @@
+     alignas(16) Common::Vec3f spot_direction; // negated
+     f32 dist_atten_bias;
+     f32 dist_atten_scale;
++    // First normalized LUT coordinate in the all-zero tail (2 if no such tail).
++    f32 dist_zero_from;
+ };
+ 
+ /**

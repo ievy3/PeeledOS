@@ -1,0 +1,295 @@
+diff -ruN a/src/video_core/rasterizer_accelerated.cpp b/src/video_core/rasterizer_accelerated.cpp
+--- a/src/video_core/rasterizer_accelerated.cpp	2026-12-07 02:39:22.790543361 +0900
++++ b/src/video_core/rasterizer_accelerated.cpp	2026-12-07 02:39:22.791974428 +0900
+@@ -107,7 +107,7 @@
+ }
+ 
+ RasterizerAccelerated::VertexArrayInfo RasterizerAccelerated::AnalyzeVertexArray(
+-    bool is_indexed, u32 stride_alignment) [[hot]] {
++    bool is_indexed, u32 stride_alignment, const u8* indices) [[hot]] {
+     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
+ 
+     u32 vertex_min;
+@@ -116,7 +116,10 @@
+         const auto& index_info = regs.pipeline.index_array;
+         const PAddr address = vertex_attributes.GetPhysicalBaseAddress() + index_info.offset;
+         const u8* index_address_8 =
+-            memory.GpuRead(address, regs.pipeline.num_vertices * (index_info.format != 0 ? 2 : 1));
++            indices != nullptr
++                ? indices
++                : memory.GpuRead(address,
++                                 regs.pipeline.num_vertices * (index_info.format != 0 ? 2 : 1));
+         if (index_address_8 == nullptr) {
+             // Mario & Luigi: Superstar Saga sets an invalid base address
+             // for the vertex attributes. Return early if that is the case.
+@@ -130,7 +133,10 @@
+         const u32 count = regs.pipeline.num_vertices;
+         const u32 index_size = index_u16 ? 2 : 1;
+         const u32 size = count * index_size;
+-        FlushRegion(address, size);
++        if (indices == nullptr) {
++            // (A caller that passes the indices has flushed before it read them)
++            FlushRegion(address, size);
++        }
+ 
+         if (index_u16) {
+             const auto res = Common::FindMinMax({index_address_16, static_cast<size_t>(count)});
+diff -ruN a/src/video_core/rasterizer_accelerated.h b/src/video_core/rasterizer_accelerated.h
+--- a/src/video_core/rasterizer_accelerated.h	2026-12-07 02:39:22.797192318 +0900
++++ b/src/video_core/rasterizer_accelerated.h	2026-12-07 02:39:22.798516605 +0900
+@@ -66,7 +66,10 @@
+     };
+ 
+     /// Retrieve the range and the size of the input vertex
+-    VertexArrayInfo AnalyzeVertexArray(bool is_indexed, u32 stride_alignment = 1);
++    /// `indices`: when not null, the indices of an indexed draw are taken from there (a copy the
++    /// caller made of them, which it also uploads) and not read from the emulated memory
++    VertexArrayInfo AnalyzeVertexArray(bool is_indexed, u32 stride_alignment = 1,
++                                       const u8* indices = nullptr);
+ 
+     /// What AnalyzeVertexArray gives for a draw whose lowest and highest vertex are known
+     VertexArrayInfo MakeVertexArrayInfo(u32 vertex_min, u32 vertex_max, u32 stride_alignment) const;
+diff -ruN a/src/video_core/renderer_opengl/gl_present_skip.h b/src/video_core/renderer_opengl/gl_present_skip.h
+--- a/src/video_core/renderer_opengl/gl_present_skip.h	2026-12-07 02:39:22.804310204 +0900
++++ b/src/video_core/renderer_opengl/gl_present_skip.h	2026-12-07 02:39:22.805686651 +0900
+@@ -65,4 +65,18 @@
+ };
+ inline Counts counts{};
+ 
++/// PEEL_GL_CHECK_INDEX=1: what the re-read of the indices of a draw found (see
++/// RasterizerOpenGL::CheckIndexRead). Counted since the last stats line.
++struct IndexCheck {
++    std::atomic<bool> on{};
++    std::atomic<u64> checked{};     ///< indexed draws looked at
++    std::atomic<u64> changed{};     ///< of them, the guest indices differ on the second read
++    std::atomic<u64> range_bad{};   ///< of them, the uploaded indices lie outside [min,max]
++    std::atomic<u64> bytes{};       ///< index bytes of the draws looked at
++    std::atomic<u64> total_checked{};
++    std::atomic<u64> total_changed{};
++    std::atomic<u64> total_range_bad{};
++};
++inline IndexCheck index_check{};
++
+ } // namespace OpenGL::PresentSkip
+diff -ruN a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-07 02:39:22.808175119 +0900
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-07 02:39:22.812045746 +0900
+@@ -20,6 +20,7 @@
+ #include "video_core/gpu.h"
+ #include "video_core/pica/pica_core.h"
+ #include "video_core/renderer_opengl/gl_pass_stats.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_rasterizer.h"
+ #include "video_core/renderer_opengl/pica_to_gl.h"
+ #include "video_core/renderer_opengl/renderer_opengl.h"
+@@ -45,6 +46,30 @@
+ constexpr std::size_t UNIFORM_BUFFER_SIZE = 8_MiB;
+ constexpr std::size_t TEXTURE_BUFFER_SIZE = 2_MiB;
+ 
++/// PEEL_GL_INDEX_SINGLE_READ (default 1): the indices of a draw are read from the emulated
++/// memory once, into a copy of the core's own: the lowest and highest vertex are found in that
++/// copy and that copy is what goes to the index buffer. 0: as before (two reads)
++bool IndexSingleRead() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_GL_INDEX_SINGLE_READ");
++        return v == nullptr || v[0] != '0';
++    }();
++    return on;
++}
++
++/// PEEL_GL_CHECK_INDEX=1 (default off): see RasterizerOpenGL::CheckIndexRead
++bool IndexCheckOn() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_GL_CHECK_INDEX");
++        const bool enabled = v != nullptr && v[0] == '1';
++        if (enabled) {
++            PresentSkip::index_check.on.store(true);
++        }
++        return enabled;
++    }();
++    return on;
++}
++
+ GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
+     switch (topology) {
+     case Pica::PipelineRegs::TriangleTopology::Shader:
+@@ -619,9 +644,89 @@
+     return Draw(true, is_indexed);
+ }
+ 
++u8* RasterizerOpenGL::IndexScratch(std::size_t size) {
++    if (index_scratch_size < size) {
++        // (Not cleared: it is written in full before it is read)
++        index_scratch_size = Common::AlignUp(size, 4096);
++        index_scratch.reset(new u8[index_scratch_size]);
++    }
++    return index_scratch.get();
++}
++
++void RasterizerOpenGL::CheckIndexRead(PAddr addr, const u8* used, u32 size, bool wide,
++                                      const VertexArrayInfo& info) {
++    auto& c = PresentSkip::index_check;
++    const u64 draw = ++index_draws_checked;
++    const u8* const again = memory.GpuRead(addr, size);
++    bool changed = false;
++    u32 first_diff = 0;
++    if (again != nullptr && std::memcmp(again, used, size) != 0) {
++        changed = true;
++        while (again[first_diff] == used[first_diff]) {
++            first_diff++;
++        }
++    }
++    // Is every index that goes to the buffer inside the range the draw is given?
++    const u32 count = wide ? size / 2 : size;
++    u32 lo = 0xFFFF;
++    u32 hi = 0;
++    for (u32 i = 0; i < count; i++) {
++        const u32 v = wide ? reinterpret_cast<const u16*>(used)[i] : used[i];
++        lo = std::min(lo, v);
++        hi = std::max(hi, v);
++    }
++    const bool bad = count != 0 && (lo < info.vs_input_index_min || hi > info.vs_input_index_max);
++    c.checked.fetch_add(1);
++    c.bytes.fetch_add(size);
++    c.total_checked.fetch_add(1);
++    if (changed) {
++        c.changed.fetch_add(1);
++    }
++    if (bad) {
++        c.range_bad.fetch_add(1);
++    }
++    const u64 total_changed = changed ? c.total_changed.fetch_add(1) + 1 : c.total_changed.load();
++    const u64 total_bad = bad ? c.total_range_bad.fetch_add(1) + 1 : c.total_range_bad.load();
++    if ((changed || bad) && (total_changed + total_bad <= 40 || draw % 1000 == 0)) {
++        const auto idx = [&](const u8* p, u32 i) -> u32 {
++            return i < count ? (wide ? reinterpret_cast<const u16*>(p)[i] : p[i]) : 0;
++        };
++        const u32 last = count != 0 ? count - 1 : 0;
++        LOG_WARNING(Render_OpenGL,
++                    "index check: draw #{} count {} type {} range used [{},{}] uploaded [{},{}] "
++                    "{}{} first {},{},{},{} last {},{},{},{}{}",
++                    draw, count, wide ? "u16" : "u8", info.vs_input_index_min,
++                    info.vs_input_index_max, lo, hi, changed ? "RE-READ DIFFERS at index " : "",
++                    changed ? std::to_string(wide ? first_diff / 2 : first_diff) : std::string{},
++                    idx(used, 0), idx(used, 1), idx(used, 2), idx(used, 3), idx(used, last - 3),
++                    idx(used, last - 2), idx(used, last - 1), idx(used, last),
++                    bad ? " OUTSIDE RANGE" : "");
++    }
++}
++
+ bool RasterizerOpenGL::AccelerateDrawBatchInternal(bool is_indexed) {
+     const GLenum primitive_mode = MakePrimitiveMode(regs.pipeline.triangle_topology);
+-    const auto vertex_array_info = AnalyzeVertexArray(is_indexed);
++    const bool index_u16 = regs.pipeline.index_array.format != 0;
++    const std::size_t index_bytes = is_indexed ? regs.pipeline.num_vertices * (index_u16 ? 2 : 1) : 0;
++    const PAddr index_addr = regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
++                             regs.pipeline.index_array.offset;
++    // One read of the indices: they are copied out of the emulated memory here, and both the
++    // search for the lowest and highest vertex and the upload use the copy. (Before, the memory
++    // was read twice, with the vertex data and the shader wait in between: where the game
++    // wrote the page in that time, the range and the uploaded indices did not belong together.)
++    const u8* scratch = nullptr;
++    if (is_indexed && index_bytes != 0 && index_bytes <= INDEX_BUFFER_SIZE && IndexSingleRead()) {
++        FlushRegion(index_addr, static_cast<u32>(index_bytes));
++        const u8* const src = memory.GpuRead(index_addr, static_cast<u32>(index_bytes));
++        if (src == nullptr) {
++            // As AnalyzeVertexArray does: nothing is drawn
++            return true;
++        }
++        u8* const copy = IndexScratch(index_bytes);
++        std::memcpy(copy, src, index_bytes);
++        scratch = copy;
++    }
++    const auto vertex_array_info = AnalyzeVertexArray(is_indexed, 1, scratch);
+ 
+     if (vertex_array_info.Invalid()) {
+         // Do not draw anything if the vertex array is invalid.
+@@ -653,7 +758,6 @@
+     curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
+ 
+     if (is_indexed) {
+-        bool index_u16 = regs.pipeline.index_array.format != 0;
+         std::size_t index_buffer_size = regs.pipeline.num_vertices * (index_u16 ? 2 : 1);
+ 
+         if (index_buffer_size > INDEX_BUFFER_SIZE) {
+@@ -664,12 +768,18 @@
+         // The indices AnalyzeVertexArray found the lowest and highest vertex in (the same
+         // GpuRead): the range the draw is given (glDrawRangeElementsBaseVertex) holds for what
+         // is uploaded, also where the game wrote the page again after the hand-over
+-        const u8* index_data =
+-            memory.GpuRead(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
+-                               regs.pipeline.index_array.offset,
+-                           static_cast<u32>(index_buffer_size));
+-        if (index_data == nullptr) [[unlikely]] {
+-            return true;
++        const u8* index_data = scratch;
++        if (index_data == nullptr) {
++            index_data = memory.GpuRead(index_addr, static_cast<u32>(index_buffer_size));
++            if (index_data == nullptr) [[unlikely]] {
++                return true;
++            }
++            if (IndexCheckOn()) {
++                // (What is checked is what is uploaded: a copy of it, uploaded from there)
++                u8* const copy = IndexScratch(index_buffer_size);
++                std::memcpy(copy, index_data, index_buffer_size);
++                index_data = copy;
++            }
+         }
+         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+         std::memcpy(buffer_ptr, index_data, index_buffer_size);
+@@ -681,6 +791,10 @@
+                                       index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
+                                       reinterpret_cast<const void*>(buffer_offset),
+                                       -static_cast<GLint>(vertex_array_info.vs_input_index_min));
++        if (IndexCheckOn()) [[unlikely]] {
++            CheckIndexRead(index_addr, index_data, static_cast<u32>(index_buffer_size), index_u16,
++                           vertex_array_info);
++        }
+     } else {
+         glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
+     }
+diff -ruN a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-07 02:39:22.816587580 +0900
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-07 02:39:22.818020491 +0900
+@@ -6,6 +6,7 @@
+ 
+ #include <atomic>
+ #include <cstdlib>
++#include <memory>
+ #include <unordered_map>
+ #include "video_core/rasterizer_accelerated.h"
+ #include "video_core/rasterizer_interface.h"
+@@ -135,6 +136,14 @@
+     /// The draw in hand goes to a target that is drawn to in frame after frame (see
+     /// ShaderProgramManager::ApplyTo)
+     bool draw_may_skip{};
++    /// The indices of an indexed draw as they were read (one read: AccelerateDrawBatchInternal)
++    std::unique_ptr<u8[]> index_scratch;
++    std::size_t index_scratch_size{};
++    u64 index_draws_checked{};
++    u8* IndexScratch(std::size_t size);
++    /// PEEL_GL_CHECK_INDEX=1: reads the indices of the draw again and compares
++    void CheckIndexRead(PAddr addr, const u8* used, u32 size, bool wide,
++                        const VertexArrayInfo& info);
+     u32 frame_number{};
+     /// The frames a color buffer (by address) was drawn to without a gap: from the first, to the last
+     struct TargetRun {
+diff -ruN a/src/video_core/renderer_opengl/gl_stream_buffer.cpp b/src/video_core/renderer_opengl/gl_stream_buffer.cpp
+--- a/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-07 02:39:22.822961747 +0900
++++ b/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-07 02:39:22.824105647 +0900
+@@ -313,6 +313,15 @@
+                             composes, composes_skipped, compose_kpx, presents, repeated,
+                             present_kpx, refused, clears_present, clears_blit, clear_kpx);
+     }
++    if (PresentSkip::index_check.on.load(std::memory_order_relaxed)) {
++        auto& c = PresentSkip::index_check;
++        text += fmt::format("; index check: {} indexed draws re-read, {} changed, {} outside the "
++                            "range, {} index bytes (all so far: {} / {} / {})",
++                            c.checked.exchange(0), c.changed.exchange(0), c.range_bad.exchange(0),
++                            c.bytes.exchange(0),
++                            c.total_checked.load(), c.total_changed.load(),
++                            c.total_range_bad.load());
++    }
+     LOG_INFO(Render_OpenGL, "Stream buffers a vblank: {}", text);
+     stream_stats_frames = 0;
+ }

@@ -1,0 +1,176 @@
+diff -ruN a/src/video_core/renderer_opengl/gl_stream_buffer.cpp b/src/video_core/renderer_opengl/gl_stream_buffer.cpp
+--- a/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-05 16:26:04.519425222 +0900
++++ b/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-06 11:14:52.203377700 +0900
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <algorithm>
+ #include <array>
+ #include <chrono>
+ #include <cstdlib>
+@@ -42,6 +43,12 @@
+     unsigned long long drains = 0;  // waits for all the GPU work recorded so far (an old-style
+                                     // re-map with INVALIDATE, or a ring that ran out in a frame)
+     unsigned long long wrap_ns = 0;
++    // Segment fences of earlier frames (PEEL_GL_STREAM_RING): looked at with glClientWaitSync
++    // (the drains included), passed over as known done (PEEL_GL_RING_FENCE_SKIP=1), and the
++    // time spent in those glClientWaitSync calls
++    unsigned long long fence_waits = 0;
++    unsigned long long fence_skips = 0;
++    unsigned long long fence_wait_ns = 0;
+ };
+ // Room for every stream buffer of two rasterizers at once (a savestate load makes a new one);
+ // a slot is given back when its buffer goes
+@@ -62,6 +69,33 @@
+ u64 current_frame = 0;
+ int ring_buffers = 0;
+ 
++/// PEEL_GL_RING_FENCE_SKIP=1: the ring remembers how far the GPU is known to be done, so that a
++/// segment left in a frame already known done is taken again without asking GL. With Mesa's
++/// glthread every glClientWaitSync (as glGetSynciv and glIsSync) first waits until the GL
++/// thread has run everything queued so far, so a check of a fence long signaled still stops
++/// the thread that records the draws in the middle of a frame. Nothing new is waited for:
++/// a frame counts as done only once a fence at its end (or after it) was seen signaled by
++/// glClientWaitSync, and a fence is signaled only once every command before it in its context
++/// is complete, so all the frames before it are done as well.
++bool RingFenceSkip() {
++    static const bool on = EnvIs1("PEEL_GL_RING_FENCE_SKIP");
++    return on;
++}
++/// Every frame before this one is known done by the GPU (PEEL_GL_RING_FENCE_SKIP=1)
++u64 frames_done = 0;
++/// PEEL_GL_STREAM_STATS=1: fences looked at in NoteFrame for frames_done
++unsigned long long frame_end_polls = 0;
++
++void NoteFramesDone(u64 frames) {
++    if (frames > frames_done) {
++        frames_done = frames;
++    }
++}
++
++bool Signaled(GLenum result) {
++    return result == GL_ALREADY_SIGNALED || result == GL_CONDITION_SATISFIED;
++}
++
+ /// True when the wait had to block
+ bool WaitFence(GLsync fence) {
+     GLenum result = glClientWaitSync(fence, 0, 0);
+@@ -190,6 +224,26 @@
+             // Eight frames ago: done long since, but a fence is never dropped unchecked
+             WaitFence(entry.fence);
+             glDeleteSync(entry.fence);
++            if (RingFenceSkip()) {
++                NoteFramesDone(entry.frame + 1);
++            }
++        }
++        if (RingFenceSkip()) {
++            // Right after the frame's own fence and flush (and the wait above): whatever was
++            // queued for the GL thread has just been run, so these checks wait for nothing.
++            // Oldest first, up to the first fence not signaled yet (they signal in order).
++            const u64 oldest = current_frame >= FRAME_FENCES - 1 ? current_frame - (FRAME_FENCES - 1) : 0;
++            for (u64 f = std::max(frames_done, oldest); f < current_frame; f++) {
++                const FrameFence& older = frame_fences[f % FRAME_FENCES];
++                if (!older.fence || older.frame != f) {
++                    break;
++                }
++                frame_end_polls++;
++                if (!Signaled(glClientWaitSync(older.fence, 0, 0))) {
++                    break;
++                }
++                NoteFramesDone(f + 1);
++            }
+         }
+         entry.frame = current_frame;
+         entry.fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+@@ -213,14 +267,18 @@
+             continue;
+         }
+         text += fmt::format("{}{} {} KiB: {:.1f} KiB, {:.1f} maps, {:.3f} wraps, {:.3f} blocked, "
+-                            "{:.3f} drains, {:.3f} ms in wraps",
++                            "{:.3f} drains, {:.3f} ms in wraps, {:.3f} fence waits, "
++                            "{:.3f} fence skips, {:.3f} ms in fence waits",
+                             text.empty() ? "" : "; ", s.name, s.size / 1024,
+                             static_cast<double>(s.bytes) / 1024.0 / FRAMES,
+                             static_cast<double>(s.maps) / FRAMES,
+                             static_cast<double>(s.wraps) / FRAMES,
+                             static_cast<double>(s.blocked) / FRAMES,
+                             static_cast<double>(s.drains) / FRAMES,
+-                            static_cast<double>(s.wrap_ns) / 1e6 / FRAMES);
++                            static_cast<double>(s.wrap_ns) / 1e6 / FRAMES,
++                            static_cast<double>(s.fence_waits) / FRAMES,
++                            static_cast<double>(s.fence_skips) / FRAMES,
++                            static_cast<double>(s.fence_wait_ns) / 1e6 / FRAMES);
+         const char* name = s.name;
+         const long long size = s.size;
+         s = StreamStats{};
+@@ -228,6 +286,12 @@
+         s.name = name;
+         s.size = size;
+     }
++    if (RingFenceSkip()) {
++        text += fmt::format("; ring fence skip: {:.3f} frame-end polls, {} frames known done of {}",
++                            static_cast<double>(frame_end_polls) / FRAMES, frames_done,
++                            current_frame);
++        frame_end_polls = 0;
++    }
+     LOG_INFO(Render_OpenGL, "Stream buffers a vblank: {}", text);
+     stream_stats_frames = 0;
+ }
+@@ -239,11 +303,31 @@
+     }
+     StreamStats* stats = stats_slot >= 0 ? &stream_stats[stats_slot] : nullptr;
+     bool blocked = false;
++    const bool skip = RingFenceSkip();
+     if (frame < current_frame) {
++        if (skip && frame < frames_done) {
++            // The GPU is known to be done with that frame: no GL call at all
++            if (stats) {
++                stats->fence_skips++;
++            }
++            left_in_frame[index] = NEVER;
++            return true;
++        }
+         // The fence at the end of that frame comes after every draw that read the segment
+         const FrameFence& entry = frame_fences[frame % FRAME_FENCES];
+         if (entry.fence && entry.frame == frame) {
++            const auto start = stats ? Clock::now() : Clock::time_point{};
+             blocked = WaitFence(entry.fence);
++            if (stats) {
++                stats->fence_waits++;
++                stats->fence_wait_ns += static_cast<unsigned long long>(
++                    std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
++                        .count());
++            }
++            if (skip) {
++                // (Done now, or glFinish was called)
++                NoteFramesDone(frame + 1);
++            }
+         }
+         // (Not there any more: it was waited for when it made room for a newer one)
+         left_in_frame[index] = NEVER;
+@@ -253,6 +337,7 @@
+         // the GPU still reads, so the rest of the frame goes on without another wait until
+         // it has gone through the whole ring once more. At worst one wait for every buffer
+         // size of data, as without the ring.
++        const auto start = stats ? Clock::now() : Clock::time_point{};
+         if (GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0)) {
+             blocked = WaitFence(fence);
+             glDeleteSync(fence);
+@@ -260,6 +345,16 @@
+             glFinish();
+             blocked = true;
+         }
++        if (stats) {
++            stats->fence_waits++;
++            stats->fence_wait_ns += static_cast<unsigned long long>(
++                std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start)
++                    .count());
++        }
++        if (skip) {
++            // Everything recorded so far is done, the frames before this one with it
++            NoteFramesDone(current_frame);
++        }
+         left_in_frame.fill(NEVER);
+         window_drains++;
+         if (stats) {

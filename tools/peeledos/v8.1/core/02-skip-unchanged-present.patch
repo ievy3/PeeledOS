@@ -1,0 +1,578 @@
+diff -ruN a/src/citra_libretro/emu_window/libretro_window.cpp b/src/citra_libretro/emu_window/libretro_window.cpp
+--- a/src/citra_libretro/emu_window/libretro_window.cpp	2026-12-05 02:11:03.727903109 +0900
++++ b/src/citra_libretro/emu_window/libretro_window.cpp	2026-12-06 11:47:43.743130434 +0900
+@@ -18,6 +18,7 @@
+ #include "common/settings.h"
+ #include "core/3ds.h"
+ #ifdef ENABLE_OPENGL
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_state.h"
+ #endif
+ #include "video_core/gl_render_thread.h"
+@@ -67,12 +68,48 @@
+ }
+ #endif
+ 
++#ifdef ENABLE_OPENGL
++/// The window PEEL_GL_SKIP_UNCHANGED_PRESENT's hooks ask (there is one)
++static EmuWindow_LibRetro* present_window = nullptr;
++#endif
++
+ EmuWindow_LibRetro::EmuWindow_LibRetro() {
+     strict_context_required = true;
+     window_info.type = Frontend::WindowSystemType::LibRetro;
++#ifdef ENABLE_OPENGL
++    present_window = this;
++    OpenGL::PresentSkip::hooks.will_show = [] {
++        return present_window && !present_window->suppressPresentation;
++    };
++    OpenGL::PresentSkip::hooks.repeat = [] {
++        return present_window && present_window->RepeatFrame();
++    };
++#endif
+ }
+ 
+-EmuWindow_LibRetro::~EmuWindow_LibRetro() {}
++EmuWindow_LibRetro::~EmuWindow_LibRetro() {
++#ifdef ENABLE_OPENGL
++    if (present_window == this) {
++        present_window = nullptr;
++        OpenGL::PresentSkip::hooks = {};
++    }
++#endif
++}
++
++bool EmuWindow_LibRetro::RepeatFrame() {
++    // Not while nothing is shown (a savestate's drain loop), where the frontend cannot, and
++    // not where a cursor is drawn over the frame, now or on the one handed over last
++    if (suppressPresentation || !LibRetro::CanDupe() || cursorDrawn) {
++        return false;
++    }
++    if (enableEmulatedPointer && tracker && tracker->GetCursorInfo().visible) {
++        return false;
++    }
++    submittedFrame = true;
++    LibRetro::UploadVideoFrame(nullptr, static_cast<unsigned>(width),
++                               static_cast<unsigned>(height), 0);
++    return true;
++}
+ 
+ void EmuWindow_LibRetro::SwapBuffers() {
+     if (suppressPresentation)
+@@ -85,6 +122,9 @@
+         const bool own_thread = VideoCore::GlRenderThread::Active();
+         auto current_state = OpenGL::OpenGLState::GetCurState();
+         ResetGLState();
++        if (OpenGL::PresentSkip::SkipUnchanged()) {
++            cursorDrawn = enableEmulatedPointer && tracker && tracker->GetCursorInfo().visible;
++        }
+         if (enableEmulatedPointer && tracker) {
+             tracker->Render(width, height);
+         }
+diff -ruN a/src/citra_libretro/emu_window/libretro_window.h b/src/citra_libretro/emu_window/libretro_window.h
+--- a/src/citra_libretro/emu_window/libretro_window.h	2026-12-02 07:51:09.000000000 +0900
++++ b/src/citra_libretro/emu_window/libretro_window.h	2026-12-06 11:47:43.709162386 +0900
+@@ -57,6 +57,11 @@
+     /// When true, SwapBuffers() is suppressed (used during savestate drain loops)
+     bool suppressPresentation = false;
+ 
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT: has the frontend show the frame it was handed last once
++    /// more (a dupe), where it can and that is what it would be shown. See
++    /// OpenGL::PresentSkip::FrontendHooks.
++    bool RepeatFrame();
++
+     /// Get cursor state for rendering a touch crosshair on the bottom screen.
+     CursorInfo GetCursorInfo() const override;
+ 
+@@ -69,6 +74,9 @@
+ 
+     bool submittedFrame = false;
+ 
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT: a cursor was drawn over the frame handed over last
++    bool cursorDrawn = false;
++
+     // Hack to ensure stuff runs on the main thread
+     bool doCleanFrame = false;
+ 
+diff -ruN a/src/citra_libretro/environment.cpp b/src/citra_libretro/environment.cpp
+--- a/src/citra_libretro/environment.cpp	2026-12-03 22:59:21.000000000 +0900
++++ b/src/citra_libretro/environment.cpp	2026-12-06 11:47:43.685605541 +0900
+@@ -276,6 +276,14 @@
+     return framebuffer_cb ? framebuffer_cb() : 0;
+ }
+ 
++bool CanDupe() {
++    static const bool can = [] {
++        bool asked = false;
++        return environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &asked) && asked;
++    }();
++    return can;
++}
++
+ }; // namespace LibRetro
+ 
+ void retro_get_system_info(struct retro_system_info* info) {
+diff -ruN a/src/citra_libretro/environment.h b/src/citra_libretro/environment.h
+--- a/src/citra_libretro/environment.h	2026-12-03 22:59:21.000000000 +0900
++++ b/src/citra_libretro/environment.h	2026-12-06 11:47:43.670836182 +0900
+@@ -110,6 +110,9 @@
+ /// Returns the current framebuffer.
+ uintptr_t GetFramebuffer();
+ 
++/// Whether the frontend takes a frame with no data as "show the last one once more"
++bool CanDupe();
++
+ /// Sets the callback used by GetFramebuffer().
+ void SetFramebufferCallback(retro_hw_get_current_framebuffer_t cb);
+ 
+diff -ruN a/src/video_core/rasterizer_cache/surface_base.cpp b/src/video_core/rasterizer_cache/surface_base.cpp
+--- a/src/video_core/rasterizer_cache/surface_base.cpp	2026-12-02 07:51:09.000000000 +0900
++++ b/src/video_core/rasterizer_cache/surface_base.cpp	2026-12-06 11:44:50.544499300 +0900
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv2 or any later version
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
++#include <cstdlib>
+ #include "common/alignment.h"
+ #include "video_core/custom_textures/material.h"
+ #include "video_core/rasterizer_cache/surface_base.h"
+@@ -10,7 +11,20 @@
+ namespace VideoCore {
+ 
+ SurfaceBase::SurfaceBase(const SurfaceParams& params, const SurfaceFlagBits& initial_flag_bits)
+-    : SurfaceParams{params}, flags(initial_flag_bits) {}
++    : SurfaceParams{params}, flags(initial_flag_bits) {
++    // PEEL_GL_SKIP_UNCHANGED_PRESENT=1 tells a screen's surface by its modification tick (see
++    // RendererOpenGL::ComposeFrame): each surface then counts from a range of its own, so that
++    // a surface made later in the place of another (the same slot, a recycled texture) never
++    // has a tick the other had. (The ticks are only ever compared for being equal.)
++    static const bool unique_ticks = [] {
++        const char* asked = std::getenv("PEEL_GL_SKIP_UNCHANGED_PRESENT");
++        return asked && asked[0] == '1';
++    }();
++    if (unique_ticks) {
++        static u64 surfaces_made = 0;
++        modification_tick = (++surfaces_made) << 40;
++    }
++}
+ 
+ SurfaceBase::~SurfaceBase() = default;
+ 
+diff -ruN a/src/video_core/renderer_opengl/gl_present_skip.h b/src/video_core/renderer_opengl/gl_present_skip.h
+--- a/src/video_core/renderer_opengl/gl_present_skip.h	1970-01-01 09:00:00.000000000 +0900
++++ b/src/video_core/renderer_opengl/gl_present_skip.h	2026-12-06 11:44:27.599339666 +0900
+@@ -0,0 +1,68 @@
++// Copyright 2026 Citra Emulator Project / Azahar Emulator Project
++// Licensed under GPLv2 or any later version
++// Refer to the misc/licenses/gplv2.txt file included.
++
++#pragma once
++
++#include <atomic>
++#include <cstdlib>
++#include "common/common_types.h"
++
++/// Two switches, both off unless asked for, for work the host GPU does on the images shown:
++///
++/// PEEL_GL_SKIP_UNCHANGED_PRESENT=1: where OpenGL has a thread of its own, a VBlank whose
++/// screens are what the image composed last was made of (the same surfaces, not written to
++/// since, the same LCD settings, layout and display settings) is not composed again, and where
++/// the image to show is the one the frontend was given last, the frontend is told to show it
++/// once more (libretro: video_cb with no data, a "dupe") instead of being given a copy of it.
++/// When in doubt, composed and copied as before.
++///
++/// PEEL_GL_NO_PRELOAD_FULL_OVERWRITE=1: a blit that overwrites all of its destination (the
++/// copy into the frontend's framebuffer, a blit into all of a surface) first clears it,
++/// without a scissor, so that a tiler (Panfrost) does not load what the destination held into
++/// its tiles before overwriting all of it.
++namespace OpenGL::PresentSkip {
++
++inline bool EnvOn(const char* name) {
++    const char* asked = std::getenv(name);
++    return asked && asked[0] == '1';
++}
++
++inline bool SkipUnchanged() {
++    static const bool on = EnvOn("PEEL_GL_SKIP_UNCHANGED_PRESENT");
++    return on;
++}
++
++inline bool NoPreload() {
++    static const bool on = EnvOn("PEEL_GL_NO_PRELOAD_FULL_OVERWRITE");
++    return on;
++}
++
++/// What the frontend can be asked, set by it (libretro: EmuWindow_LibRetro). Called on the
++/// emulation thread, from PresentComposed.
++struct FrontendHooks {
++    /// Whether what is handed over now is shown (not during a savestate's drain loop)
++    bool (*will_show)() = nullptr;
++    /// Has the frontend show what it was given last once more. False where it cannot be done
++    /// (the frontend cannot, a cursor is drawn over the image, nothing would be shown): then
++    /// the image is copied over as before.
++    bool (*repeat)() = nullptr;
++};
++inline FrontendHooks hooks{};
++
++/// Counts for PEEL_GL_STREAM_STATS (taken and reset every 300 VBlanks)
++struct Counts {
++    std::atomic<u64> composes{};          ///< ComposeFrame calls (render thread)
++    std::atomic<u64> composes_skipped{};  ///< of them, not drawn: nothing changed
++    std::atomic<u64> compose_px_skipped{};
++    std::atomic<u64> presents{};          ///< PresentComposed calls with an image to show
++    std::atomic<u64> presents_repeated{}; ///< of them, a dupe instead of a copy
++    std::atomic<u64> repeats_refused{};   ///< same image, but the frontend would not repeat
++    std::atomic<u64> present_px_skipped{};
++    std::atomic<u64> clears_present{};    ///< full clears before the copy to the frontend
++    std::atomic<u64> clears_blit{};       ///< full clears before a blit into all of a surface
++    std::atomic<u64> clear_px{};          ///< pixels of them (tile loads avoided on a tiler)
++};
++inline Counts counts{};
++
++} // namespace OpenGL::PresentSkip
+diff -ruN a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-05 16:26:04.526358385 +0900
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-06 11:45:09.352320312 +0900
+@@ -1143,6 +1143,7 @@
+         (float)src_rect.top / (float)scaled_height, (float)src_rect.right / (float)scaled_width);
+ 
+     screen_info.display_texture = src_surface.Handle();
++    screen_info.display_tick = src_surface.ModificationTick();
+ 
+     return true;
+ }
+diff -ruN a/src/video_core/renderer_opengl/gl_stream_buffer.cpp b/src/video_core/renderer_opengl/gl_stream_buffer.cpp
+--- a/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-06 11:14:52.203377700 +0900
++++ b/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-06 11:47:52.211513711 +0900
+@@ -14,6 +14,7 @@
+ #include "common/microprofile.h"
+ #include "video_core/renderer_opengl/gl_driver.h"
+ #include "video_core/renderer_opengl/gl_stream_buffer.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ 
+ MICROPROFILE_DEFINE(OpenGL_StreamBuffer, "OpenGL", "Stream Buffer Orphaning",
+                     MP_RGB(128, 128, 192));
+@@ -292,6 +293,26 @@
+                             current_frame);
+         frame_end_polls = 0;
+     }
++    if (PresentSkip::SkipUnchanged() || PresentSkip::NoPreload()) {
++        // (Taken and reset: the counts of the emulation thread's present come in as they are)
++        auto& c = PresentSkip::counts;
++        const auto take = [](std::atomic<u64>& n) {
++            return static_cast<double>(n.exchange(0)) / FRAMES;
++        };
++        const double composes = take(c.composes), composes_skipped = take(c.composes_skipped);
++        const double compose_kpx = take(c.compose_px_skipped) / 1000.0;
++        const double presents = take(c.presents), repeated = take(c.presents_repeated);
++        const double refused = take(c.repeats_refused);
++        const double present_kpx = take(c.present_px_skipped) / 1000.0;
++        const double clears_present = take(c.clears_present), clears_blit = take(c.clears_blit);
++        const double clear_kpx = take(c.clear_px) / 1000.0;
++        text += fmt::format("; present skip: {:.3f} composes, {:.3f} composes skipped ({:.1f} kpx), "
++                            "{:.3f} presents, {:.3f} presents skipped as dupes ({:.1f} kpx), "
++                            "{:.3f} dupes refused; no preload: {:.3f} present clears, {:.3f} blit "
++                            "clears ({:.1f} kpx not loaded)",
++                            composes, composes_skipped, compose_kpx, presents, repeated,
++                            present_kpx, refused, clears_present, clears_blit, clear_kpx);
++    }
+     LOG_INFO(Render_OpenGL, "Stream buffers a vblank: {}", text);
+     stream_stats_frames = 0;
+ }
+diff -ruN a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp	2026-12-05 18:38:33.033416900 +0900
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp	2026-12-06 11:46:57.460882420 +0900
+@@ -9,6 +9,7 @@
+ #include "video_core/renderer_base.h"
+ #include "video_core/renderer_opengl/gl_driver.h"
+ #include "video_core/renderer_opengl/gl_pass_stats.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_state.h"
+ #include "video_core/renderer_opengl/gl_texture_mailbox.h"
+ #include "video_core/renderer_opengl/gl_texture_runtime.h"
+@@ -390,6 +391,27 @@
+         src = guest;
+         filter = GL_LINEAR; // A 2:1 linear blit averages the four guest texels.
+     }
++    if (PresentSkip::NoPreload() && buffer_mask == GL_COLOR_BUFFER_BIT && &source != &dest &&
++        dest.texture_type == TextureType::Texture2D && dest.sample_count <= 1 &&
++        !dest.IsCustom()) {
++        // PEEL_GL_NO_PRELOAD_FULL_OVERWRITE: a blit into all of the destination level (its
++        // image is GetScaledWidth x GetScaledHeight, see Surface) clears it first, without a
++        // scissor (off here), so that a tiler does not load what it held into its tiles
++        const u32 level_width = std::max(dest.GetScaledWidth() >> blit.dst_level, 1u);
++        const u32 level_height = std::max(dest.GetScaledHeight() >> blit.dst_level, 1u);
++        const auto& d = blit.dst_rect;
++        if (std::min(d.left, d.right) == 0 && std::max(d.left, d.right) == level_width &&
++            std::min(d.bottom, d.top) == 0 && std::max(d.bottom, d.top) == level_height) {
++            state.color_mask.red_enabled = true;
++            state.color_mask.green_enabled = true;
++            state.color_mask.blue_enabled = true;
++            state.color_mask.alpha_enabled = true;
++            state.Apply();
++            glClear(GL_COLOR_BUFFER_BIT);
++            PresentSkip::counts.clears_blit++;
++            PresentSkip::counts.clear_px += u64{level_width} * level_height;
++        }
++    }
+     glBlitFramebuffer(src.left, src.bottom, src.right, src.top, blit.dst_rect.left,
+                       blit.dst_rect.bottom, blit.dst_rect.right, blit.dst_rect.top, buffer_mask,
+                       filter);
+diff -ruN a/src/video_core/renderer_opengl/renderer_opengl.cpp b/src/video_core/renderer_opengl/renderer_opengl.cpp
+--- a/src/video_core/renderer_opengl/renderer_opengl.cpp	2026-12-05 16:26:04.520631033 +0900
++++ b/src/video_core/renderer_opengl/renderer_opengl.cpp	2026-12-06 11:46:48.634218192 +0900
+@@ -14,6 +14,7 @@
+ #include "video_core/gl_render_thread.h"
+ #include "video_core/pica/pica_core.h"
+ #include "video_core/renderer_opengl/gl_pass_stats.h"
++#include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_state.h"
+ #include "video_core/renderer_opengl/gl_texture_mailbox.h"
+ #include "video_core/renderer_opengl/post_processing_opengl.h"
+@@ -174,10 +175,50 @@
+     OpenGLState prev_state = OpenGLState::GetCurState();
+     state.Apply();
+ 
++    // PEEL_GL_SKIP_UNCHANGED_PRESENT: a shader or background colour change asked for is a
++    // change of the image (looked at before RenderScreenshot, which can take it up)
++    const bool skip_unchanged = PresentSkip::SkipUnchanged();
++    const bool settings_pending = skip_unchanged && (settings.shader_update_requested.load() ||
++                                                     settings.bg_color_update_requested.load());
++
+     PrepareRendertarget();
+     RenderScreenshot();
+ 
+     const Layout::FramebufferLayout layout = render_window.GetFramebufferLayout();
++    if (skip_unchanged) {
++        // The screens are the same surfaces as for the image composed last, none of them
++        // written to since (their modification ticks, unique to a surface then, see
++        // SurfaceBase), shown the same way, and that image is still kept (ready or shown):
++        // composing it again would make the same image. It is left as it is. Whatever else
++        // (a screen loaded from memory, a setting asked to change) is composed as before.
++        PresentSkip::counts.composes++;
++        ComposeKey key;
++        const bool keyed = !settings_pending && MakeComposeKey(layout, key);
++        bool same = false;
++        if (keyed && last_compose_key_valid &&
++            std::memcmp(&key, &last_compose_key, sizeof(key)) == 0) {
++            std::scoped_lock lock{thread_frame_mutex};
++            same = last_compose_index >= 0 && (last_compose_index == thread_frame_ready ||
++                                               last_compose_index == thread_frame_shown);
++        }
++        if (same) {
++            PresentSkip::counts.composes_skipped++;
++            PresentSkip::counts.compose_px_skipped += u64{layout.width} * layout.height;
++            // (The VBlank's other work goes to the GPU now, as after a composed image)
++            glFlush();
++            state.draw.draw_framebuffer = 0;
++            PassStats::EndFrame();
++            OGLStreamBuffer::NoteFrame();
++            EndGpuFrame();
++            prev_state.Apply();
++            rasterizer.TickFrame();
++            return;
++        }
++        last_compose_key_valid = keyed;
++        if (keyed) {
++            last_compose_key = key;
++        }
++    }
+     int index = 0;
+     {
+         std::scoped_lock lock{thread_frame_mutex};
+@@ -185,6 +226,9 @@
+             index++;
+         }
+     }
++    if (skip_unchanged) {
++        last_compose_index = index;
++    }
+     ThreadFrame& frame = thread_frames[index];
+     if (frame.fence) {
+         glDeleteSync(frame.fence);
+@@ -214,6 +258,7 @@
+     {
+         std::scoped_lock lock{thread_frame_mutex};
+         frame.fence = fence;
++        frame.serial = ++compose_serial;
+         thread_frame_ready = index;
+     }
+     PassStats::EndFrame();
+@@ -256,6 +301,27 @@
+             thread_frame_left_last = false;
+         }
+     }
++    // PEEL_GL_SKIP_UNCHANGED_PRESENT: the image to show is the one the frontend was handed
++    // last and shows (the same image, not composed into since: the render thread composes only
++    // into an image neither ready nor shown): the frontend is asked to show it once more
++    // instead of being handed a copy of it. Where it cannot, copied as before.
++    const bool skip_unchanged = PresentSkip::SkipUnchanged();
++    if (skip_unchanged && thread_frame_shown >= 0) {
++        PresentSkip::counts.presents++;
++        const ThreadFrame& frame = thread_frames[thread_frame_shown];
++        if (thread_frame_shown == presented_index && frame.serial == presented_serial) {
++            if (PresentSkip::hooks.repeat && PresentSkip::hooks.repeat()) {
++                PresentSkip::counts.presents_repeated++;
++                PresentSkip::counts.present_px_skipped += u64{frame.width} * frame.height;
++                return;
++            }
++            PresentSkip::counts.repeats_refused++;
++        }
++    }
++    // (Whether the frontend is to show what it is handed now, to know what it shows)
++    const bool will_show =
++        skip_unchanged && PresentSkip::hooks.will_show && PresentSkip::hooks.will_show();
++
+     render_window.SetupFramebuffer();
+     if (thread_frame_shown >= 0) {
+         const ThreadFrame& frame = thread_frames[thread_frame_shown];
+@@ -270,6 +336,15 @@
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
+                                frame.texture.handle, 0);
+         glDisable(GL_SCISSOR_TEST);
++        if (PresentSkip::NoPreload()) {
++            // PEEL_GL_NO_PRELOAD_FULL_OVERWRITE: the copy overwrites all the frontend shows of
++            // its framebuffer (frame.width x frame.height is the size handed to it); cleared
++            // first, all of it, so that a tiler does not load the old contents into its tiles.
++            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
++            glClear(GL_COLOR_BUFFER_BIT);
++            PresentSkip::counts.clears_present++;
++            PresentSkip::counts.clear_px += u64{frame.width} * frame.height;
++        }
+         glBlitFramebuffer(0, 0, frame.width, frame.height, 0, 0, frame.width, frame.height,
+                           GL_COLOR_BUFFER_BIT, GL_NEAREST);
+         glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+@@ -278,6 +353,67 @@
+         glClear(GL_COLOR_BUFFER_BIT);
+     }
+     render_window.SwapBuffers();
++    if (skip_unchanged) {
++        if (will_show && thread_frame_shown >= 0) {
++            presented_index = thread_frame_shown;
++            presented_serial = thread_frames[thread_frame_shown].serial;
++        } else {
++            presented_index = -1;
++        }
++    }
++}
++
++bool RendererOpenGL::MakeComposeKey(const Layout::FramebufferLayout& layout,
++                                    ComposeKey& key) {
++    // (Compared byte for byte: padding zeroed, and a float that is not bit for bit the same
++    // counts as a change)
++    std::memset(&key, 0, sizeof(key));
++    for (std::size_t i = 0; i < screen_infos.size(); i++) {
++        const ScreenInfo& info = screen_infos[i];
++        if (info.display_tick == 0) {
++            return false; // loaded from memory (or a colour fill): taken as changed
++        }
++        ComposeKey::Screen& screen = key.screens[i];
++        screen.texture = info.display_texture;
++        screen.tick = info.display_tick;
++        screen.left = info.display_texcoords.left;
++        screen.top = info.display_texcoords.top;
++        screen.right = info.display_texcoords.right;
++        screen.bottom = info.display_texcoords.bottom;
++        screen.width = info.texture.width;
++        screen.height = info.texture.height;
++        screen.format = static_cast<u32>(info.texture.format);
++    }
++    const auto rect = [](u32* to, const Common::Rectangle<u32>& from) {
++        to[0] = from.left;
++        to[1] = from.top;
++        to[2] = from.right;
++        to[3] = from.bottom;
++    };
++    key.width = layout.width;
++    key.height = layout.height;
++    key.top_enabled = layout.top_screen_enabled;
++    key.bottom_enabled = layout.bottom_screen_enabled;
++    key.rotated = layout.is_rotated;
++    key.additional_enabled = layout.additional_screen_enabled;
++    key.additional_is_bottom = layout.additional_screen_is_bottom;
++    rect(key.top, layout.top_screen);
++    rect(key.bottom, layout.bottom_screen);
++    rect(key.additional, layout.additional_screen);
++    key.top_opacity = layout.top_opacity;
++    key.bottom_opacity = layout.bottom_opacity;
++    key.cardboard_top = static_cast<int>(layout.cardboard.top_screen_right_eye);
++    key.cardboard_bottom = static_cast<int>(layout.cardboard.bottom_screen_right_eye);
++    key.render_3d = static_cast<u32>(layout.render_3d_mode);
++    key.filter = static_cast<u32>(Settings::values.filter_mode.GetValue());
++    key.mono_eye = static_cast<u32>(Settings::values.mono_render_option.GetValue());
++    key.swap_screen = Settings::values.swap_screen.GetValue();
++    key.swap_eyes = Settings::values.swap_eyes_3d.GetValue();
++    key.upscaling_bottom = Settings::values.screen_upscaling_bottom.GetValue();
++    key.sharpness = static_cast<u32>(Settings::values.screen_upscaling_sharpness.GetValue());
++    key.scale = GetResolutionScaleFactor().Factor();
++    key.shader = shader.handle;
++    return true;
+ }
+ 
+ void RendererOpenGL::LimitFramesAheadOfGpu() {
+@@ -433,6 +569,7 @@
+         // Reset the screen info's display texture to its own permanent texture
+         screen_info.display_texture = screen_info.texture.resource.handle;
+         screen_info.display_texcoords = Common::Rectangle<f32>(0.f, 0.f, 1.f, 1.f);
++        screen_info.display_tick = 0; // (loaded anew: never the same)
+ 
+         rasterizer.FlushRegion(framebuffer_addr, framebuffer.stride * framebuffer.height);
+ 
+diff -ruN a/src/video_core/renderer_opengl/renderer_opengl.h b/src/video_core/renderer_opengl/renderer_opengl.h
+--- a/src/video_core/renderer_opengl/renderer_opengl.h	2026-12-05 02:11:03.721159411 +0900
++++ b/src/video_core/renderer_opengl/renderer_opengl.h	2026-12-06 11:46:48.584336022 +0900
+@@ -38,6 +38,9 @@
+     GLuint display_texture;
+     Common::Rectangle<float> display_texcoords;
+     TextureInfo texture;
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT: the modification tick of the cache surface shown (see
++    /// RasterizerOpenGL::AccelerateDisplay), 0 when it was loaded from memory instead
++    u64 display_tick{};
+ };
+ 
+ class RendererOpenGL : public VideoCore::RendererBase {
+@@ -140,6 +143,8 @@
+         GLsync fence{};
+         u32 width{};
+         u32 height{};
++        /// PEEL_GL_SKIP_UNCHANGED_PRESENT: counts the times an image was composed into it
++        u64 serial{};
+     };
+     std::array<ThreadFrame, 3> thread_frames;
+     std::mutex thread_frame_mutex;
+@@ -150,6 +155,35 @@
+     /// Of the frontend's context, made and used on the emulation thread only (framebuffer
+     /// objects are not shared between contexts). Goes with that context.
+     GLuint present_read_framebuffer{};
++
++    /// PEEL_GL_SKIP_UNCHANGED_PRESENT (see ComposeFrame): what the image composed last was
++    /// made of, and which image it is (render thread)
++    struct ComposeKey {
++        struct Screen {
++            GLuint texture;
++            u64 tick;
++            float left, top, right, bottom;
++            u32 width, height;
++            u32 format;
++        };
++        std::array<Screen, 3> screens;
++        u32 width, height;
++        bool top_enabled, bottom_enabled, rotated, additional_enabled, additional_is_bottom;
++        u32 top[4], bottom[4], additional[4];
++        float top_opacity, bottom_opacity;
++        int cardboard_top, cardboard_bottom;
++        u32 render_3d, filter, mono_eye, swap_screen, swap_eyes, upscaling_bottom, sharpness;
++        float scale;
++        GLuint shader;
++    };
++    bool MakeComposeKey(const Layout::FramebufferLayout& layout, ComposeKey& key);
++    ComposeKey last_compose_key{};
++    bool last_compose_key_valid{};
++    int last_compose_index{-1};
++    u64 compose_serial{};
++    /// (Emulation thread) the image the frontend was handed last and shows, if it does
++    int presented_index{-1};
++    u64 presented_serial{};
+ };
+ 
+ } // namespace OpenGL

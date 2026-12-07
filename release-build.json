@@ -1,0 +1,84 @@
+{
+  "version": "0.6.0.1-peeled.v8.1",
+  "board": "rgds-plus",
+  "commit": "refs/tags/v8.1",
+  "peel": {
+    "version": "r14+8.1",
+    "base": "r14",
+    "zest_variant": "light",
+    "core_sha256": "951ac3bff02d6b23120065f4d17d80bf74c4dc4d4bcdc901271175a5d8a4b96b",
+    "frontend_sha256": {
+      "light": "2ce44f9ae6df80672d76d5719eeb32966b13ed0b4a9e6e4516cb07b75471147a",
+      "new": "19d867aa55abc41c2dc1cb7f5bf8888bc2d9495a0b1599a77c4df5438fa53351",
+      "original": "e83261bdcee967b15c0fbaf317dfbf905737da559a7ffd7c3e8cb67456d8d5ad"
+    },
+    "shader_cache_version_pin": "b82e1fb660199119d9179f90487cd2f9",
+    "builtin_keyblob": false,
+    "core_build_date": "2026-12-05",
+    "core_source_path": "peel-8.1-source.tar.gz (core/ tree = Peel-r14-source.tar.gz core/ + patches/core-r14-to-8.1.patch)",
+    "core_patches": [
+      "peel-native-downscale.patch",
+      "peel-box-downscale.patch",
+      "peel-smtiv-kr-ghosting.patch",
+      "sgsr/peel-sgsr.patch",
+      "r14/r13-to-r14.patch",
+      "patches/core-r14-to-8.1.patch (= ringskip-vs-cand1, ultra1-vs-ringskip, cand2-bundle, cand3-shader-freeze, cand4-index-single-read, in that order)"
+    ],
+    "frontend_patches": [
+      "peel-menu-language.patch",
+      "zest/peel-framegen.patch"
+    ],
+    "menu_languages": [
+      "en",
+      "ko"
+    ],
+    "menu_language_fallback": "en",
+    "menu_settings": {
+      "peel_upscaling": [
+        "default",
+        "off",
+        "sgsr1",
+        "sgsr1_edge"
+      ],
+      "peel_framegen": [
+        "off",
+        "on"
+      ]
+    },
+    "launcher_environment": {
+      "PEEL_TOP_FRAMEGEN": "1 when peel_framegen = on, otherwise 0",
+      "PEEL_GL_STREAM_RING": "1",
+      "PEEL_GL_DIRECT_FS_UNIFORMS": "1",
+      "AZAHAR_GL_HALF_SCALE_TARGETS": "1",
+      "AZAHAR_GL_INVALIDATE_MEMO": "1",
+      "AZAHAR_GL_ASYNC_SHADERS": "2",
+      "PAN_BO_KEEP_MAP": "1",
+      "PAN_BO_CACHE_NO_LABEL": "1",
+      "PAN_GLTHREAD_SAFE": "1",
+      "mesa_glthread": "true",
+      "PEEL_GL_RING_FENCE_SKIP": "1",
+      "PAN_GLTHREAD_KEEP_RANGE": "1"
+    },
+    "mesa": {
+      "libgallium_sha256": "8f90ac0d1667358af2a8d8952d971722f3f30803807b86c1c4bc215c2033e96f",
+      "patches": [
+        "mesa-26.3.1-panfrost.patch",
+        "r14/mesa-bocache-glthread.patch",
+        "mesa26-glthread-keep-index-range.patch"
+      ],
+      "build_id": "ac9a46b1d539dd1fe1e8223bb69cac7f90fde5df (kept equal to the v7.9 library so existing shader caches stay valid)"
+    }
+  },
+  "inputs": [
+    {
+      "file": "banana-rgds-plus-0.6.0.1-peeled.v8.0.update.tar",
+      "sha256": "93c31743419de9a8d1d6150b12811e223708d776709e5b29ed16f4efe589e841",
+      "note": "the published v8.0 update; v8.1 replaces exactly azahar_libretro.so, libgallium-26.3.1.so, run-peel, peel-runtime.json and /etc/banana/version in its root filesystem"
+    }
+  ],
+  "kernel_sha256": "842c95c1b29163d806bc05429efae9bbdce63e2e0bea05c25299eb44bf001e21",
+  "dtb_sha256": "5c64e973493bb4c8cb0e9f98f867882ffa33601bd067737c98ee18943d50165e",
+  "rootfs_squashfs_sha256": "9bace587c97fee835834d3ae864059627cb521d77934607d80474a5e26084742",
+  "ui_sha256": "ef1626625d1b3d9c4a87472d0911a4cda1bbe6d9b55a4893fa367dde7833b0a1",
+  "launcher_md5": "75694f3ab0b9767cbdfabd95303d0833"
+}

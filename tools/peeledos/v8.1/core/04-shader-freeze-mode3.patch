@@ -1,0 +1,554 @@
+diff -ruN a/src/video_core/gl_render_thread.cpp b/src/video_core/gl_render_thread.cpp
+--- a/src/video_core/gl_render_thread.cpp	2026-12-07 02:19:57.735808267 +0900
++++ b/src/video_core/gl_render_thread.cpp	2026-12-07 02:19:57.751808243 +0900
+@@ -4,6 +4,8 @@
+ 
+ #include <atomic>
+ #include <cstdlib>
++#include <mutex>
++#include <unordered_map>
+ #include "common/logging/log.h"
+ #include "common/thread.h"
+ #include "video_core/gl_render_thread.h"
+@@ -71,7 +73,10 @@
+ EglContext worker_context{};
+ EglSurface worker_surface{};
+ /// (One compiler thread at a time)
+-EglSurface lone_surface{};
++// One small surface per compiler context (with several compiler threads, a surface can be current
++// on one context only)
++std::mutex lone_mutex;
++std::unordered_map<EglContext, EglSurface> lone_surfaces;
+ #endif
+ 
+ std::atomic<bool> active{false};
+@@ -206,12 +211,22 @@
+         return nullptr;
+     }
+     if (!egl.MakeCurrent(share_display, nullptr, nullptr, context)) {
+-        if (share_config && !lone_surface) {
++        EglSurface lone_surface{};
++        if (share_config) {
+             const int attributes[] = {EGL_WIDTH_, 16, EGL_HEIGHT_, 16, EGL_NONE_};
+             lone_surface = egl.CreatePbufferSurface(share_display, share_config, attributes);
+         }
++        if (lone_surface) {
++            std::scoped_lock lock{lone_mutex};
++            lone_surfaces[context] = lone_surface;
++        }
+         if (!lone_surface ||
+             !egl.MakeCurrent(share_display, lone_surface, lone_surface, context)) {
++            if (lone_surface) {
++                std::scoped_lock lock{lone_mutex};
++                lone_surfaces.erase(context);
++                egl.DestroySurface(share_display, lone_surface);
++            }
+             LOG_ERROR(Render_OpenGL, "Compiler thread: context cannot be made current, EGL "
+                                      "error {:#x}",
+                       egl.GetError());
+@@ -231,9 +246,12 @@
+         return;
+     }
+     egl.MakeCurrent(share_display, nullptr, nullptr, nullptr);
+-    if (lone_surface) {
+-        egl.DestroySurface(share_display, lone_surface);
+-        lone_surface = nullptr;
++    {
++        std::scoped_lock lock{lone_mutex};
++        if (const auto it = lone_surfaces.find(context); it != lone_surfaces.end()) {
++            egl.DestroySurface(share_display, it->second);
++            lone_surfaces.erase(it);
++        }
+     }
+     egl.DestroyContext(share_display, context);
+ #endif
+diff -ruN a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-07 02:19:57.771808216 +0900
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-07 02:19:57.783808199 +0900
+@@ -270,6 +270,15 @@
+ 
+ void RasterizerOpenGL::TickFrame() {
+     res_cache.TickFrame();
++    frame_number++;
++    if (target_runs.size() > 32) {
++        std::erase_if(target_runs, [this](const auto& entry) {
++            return frame_number - entry.second.last > 8;
++        });
++    }
++    if (curr_shader_manager) {
++        curr_shader_manager->BeginFrame();
++    }
+ }
+ 
+ void RasterizerOpenGL::LoadDefaultDiskResources(
+@@ -636,7 +645,7 @@
+                      vertex_array_info.vs_input_index_max);
+     vertex_buffer.Unmap(vertex_array_info.vs_input_size);
+ 
+-    if (!curr_shader_manager->ApplyTo(state, accurate_mul)) {
++    if (!curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip)) {
+         // Its program is still being compiled: this draw is left out
+         return true;
+     }
+@@ -720,6 +729,27 @@
+         return true;
+     }
+ 
++    // (AZAHAR_GL_ASYNC_SHADERS=3: a draw is left out for want of its program only if it goes to
++    // a target the game draws to frame after frame - a screen, one of its two or three buffers. What is drawn to a target once -
++    // a texture the game makes and keeps - is waited for, or it would stay as it came out.)
++    draw_may_skip = false;
++    if (curr_shader_manager->SkipsDrawsWhenBusy() && framebuffer->color_id) {
++        const u32 address = regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress();
++        TargetRun& run = target_runs.try_emplace(address, TargetRun{frame_number, frame_number})
++                             .first->second;
++        // (A screen is one of two or three buffers the game takes turns with: a gap of up to
++        // three frames goes on with the run)
++        if (frame_number - run.last > 3) {
++            run.first = frame_number; // (A new run)
++        }
++        run.last = frame_number;
++        draw_may_skip = run.first != frame_number;
++        if (target_runs.size() > 4096) {
++            // (Never in a game that has a few targets; keeps a pathological one bounded)
++            target_runs.clear();
++        }
++    }
++
+     // Bind the framebuffer surfaces
+     if (shadow_rendering) {
+         state.image_shadow_buffer = framebuffer->Attachment(SurfaceType::Color);
+@@ -818,7 +848,7 @@
+         curr_shader_manager->UseTrivialVertexShader();
+         curr_shader_manager->UseTrivialGeometryShader();
+         // (Without its program, which is still being compiled, the batch is left out)
+-        const bool has_program = curr_shader_manager->ApplyTo(state, accurate_mul);
++        const bool has_program = curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip);
+         state.Apply();
+         if (has_program) curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
+ 
+diff -ruN a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-07 02:19:57.791866954 +0900
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-07 02:19:57.793167807 +0900
+@@ -6,6 +6,7 @@
+ 
+ #include <atomic>
+ #include <cstdlib>
++#include <unordered_map>
+ #include "video_core/rasterizer_accelerated.h"
+ #include "video_core/rasterizer_interface.h"
+ #include "video_core/renderer_opengl/gl_shader_manager.h"
+@@ -131,6 +132,16 @@
+ 
+ private:
+     std::shared_ptr<ShaderProgramManager> curr_shader_manager{};
++    /// The draw in hand goes to a target that is drawn to in frame after frame (see
++    /// ShaderProgramManager::ApplyTo)
++    bool draw_may_skip{};
++    u32 frame_number{};
++    /// The frames a color buffer (by address) was drawn to without a gap: from the first, to the last
++    struct TargetRun {
++        u32 first;
++        u32 last;
++    };
++    std::unordered_map<u32, TargetRun> target_runs;
+     TextureRuntime runtime;
+     RasterizerCache res_cache;
+ 
+diff -ruN a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp	2026-12-07 02:19:57.827808136 +0900
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp	2026-12-07 02:19:57.839808120 +0900
+@@ -477,19 +477,52 @@
+ 
+ /// AZAHAR_GL_ASYNC_SHADERS: 1 has programs compiled on a thread of their own and leaves out
+ /// the draws that need one that is not there yet; 2 does the same and waits for the program
+-/// instead (for comparing: everything is drawn). Only where OpenGL has a thread of its own.
++/// instead (for comparing: everything is drawn). 3 waits as 2 does, but at most
++/// AZAHAR_GL_ASYNC_BUDGET_MS (default 40) in a frame and only for draws that go to a
++/// screen-sized target (what is drawn to anything else is waited for as long as it takes), and
++/// compiles on AZAHAR_GL_ASYNC_WORKERS (default 2, at most 3) threads: a scene seen for the first
++/// time shows its objects as their programs come in, instead of standing still until all are
++/// made. Only where OpenGL has a thread of its own.
+ static int AsyncShadersWanted() {
+     static const int wanted = [] {
+         const char* const value = std::getenv("AZAHAR_GL_ASYNC_SHADERS");
+-        return value != nullptr && (value[0] == '1' || value[0] == '2') ? value[0] - '0' : 0;
++        return value != nullptr && (value[0] == '1' || value[0] == '2' || value[0] == '3')
++                   ? value[0] - '0'
++                   : 0;
+     }();
+     return wanted;
+ }
+ 
++static u32 AsyncEnvNumber(const char* name, u32 fallback, u32 lowest, u32 highest) {
++    const char* const value = std::getenv(name);
++    if (value == nullptr || value[0] == '\0') {
++        return fallback;
++    }
++    return std::clamp(static_cast<u32>(std::strtoul(value, nullptr, 10)), lowest, highest);
++}
++
++/// Memory the system has to spare in kB (~0 if it cannot be told)
++static u32 AsyncMemAvailableKb() {
++    u32 available = ~0u;
++    if (std::FILE* const file = std::fopen("/proc/meminfo", "r")) {
++        char line[128];
++        while (std::fgets(line, sizeof(line), file) != nullptr) {
++            if (std::strncmp(line, "MemAvailable:", 13) == 0) {
++                available = static_cast<u32>(std::strtoul(line + 13, nullptr, 10));
++                break;
++            }
++        }
++        std::fclose(file);
++    }
++    return available;
++}
++
+ /// Compiles and links programs on a thread and a context of its own, one at a time, and hands
+ /// back their binaries: the context that draws loads those, which is all it ever holds of a
+ /// program. No object is shared between the two contexts. What the compiler leaves behind in
+ /// the allocator is given back to the system when the thread runs out of work.
++/// With more than one worker (mode 3) the threads, each with a context of its own, take jobs
++/// from the same queue; a third one works only while the system has memory to spare.
+ class AsyncCompiler {
+ public:
+     using Source = std::shared_ptr<const std::string>;
+@@ -501,14 +534,19 @@
+         double milliseconds{};
+     };
+ 
++    explicit AsyncCompiler(u32 workers = 1, u32 third_worker_floor_kb = 0)
++        : max_workers(std::max(1u, workers)), third_worker_floor_kb(third_worker_floor_kb) {}
++
+     ~AsyncCompiler() {
+-        if (thread.joinable()) {
+-            {
+-                std::scoped_lock lock{mutex};
+-                quit = true;
++        {
++            std::scoped_lock lock{mutex};
++            quit = true;
++        }
++        wake.notify_all();
++        for (std::thread& thread : threads) {
++            if (thread.joinable()) {
++                thread.join();
+             }
+-            wake.notify_all();
+-            thread.join();
+         }
+     }
+ 
+@@ -516,9 +554,13 @@
+         {
+             std::scoped_lock lock{mutex};
+             jobs.push_back({unique_identifier, std::move(vs), std::move(fs), accurate_mul});
+-        }
+-        if (!thread.joinable()) {
+-            thread = std::thread{[this] { Loop(); }};
++            // (A thread more while there are more jobs than threads at work or waiting)
++            if (threads.size() < max_workers &&
++                (threads.empty() || jobs.size() + busy > threads.size()) &&
++                (threads.size() < 2 || AsyncMemAvailableKb() > third_worker_floor_kb)) {
++                const u32 index = static_cast<u32>(threads.size());
++                threads.emplace_back([this, index] { Loop(index); });
++            }
+         }
+         wake.notify_all();
+     }
+@@ -534,19 +576,44 @@
+             taken.swap(results);
+             has_results.store(false, std::memory_order_relaxed);
+         }
+-        // (The thread waits while too many lie here)
++        // (The threads wait while too many lie here)
+         wake.notify_all();
+         return taken;
+     }
+ 
+-    /// Returns when the program has been handed back (it is among the results then)
+-    void WaitFor(u64 unique_identifier) {
++    /// Returns when the program has been handed back (it is among the results then), or, with a
++    /// limit, when that has passed: true if the program is there. Without a limit the program
++    /// goes to the front of the queue. A thread waited for is never held back by results that
++    /// nobody has taken.
++    bool WaitFor(u64 unique_identifier,
++                 std::chrono::microseconds limit = std::chrono::microseconds::max()) {
+         std::unique_lock lock{mutex};
+-        handed_back.wait(lock, [&] {
++        const auto handed_back_now = [&] {
+             return std::any_of(results.begin(), results.end(), [&](const Result& result) {
+                 return result.unique_identifier == unique_identifier;
+             });
+-        });
++        };
++        if (handed_back_now()) {
++            return true;
++        }
++        if (limit == std::chrono::microseconds::max()) {
++            const auto it = std::find_if(jobs.begin(), jobs.end(), [&](const Job& job) {
++                return job.unique_identifier == unique_identifier;
++            });
++            if (it != jobs.end() && it != jobs.begin()) {
++                std::rotate(jobs.begin(), it, it + 1);
++            }
++        }
++        waiters++;
++        wake.notify_all();
++        bool there = true;
++        if (limit == std::chrono::microseconds::max()) {
++            handed_back.wait(lock, handed_back_now);
++        } else {
++            there = handed_back.wait_for(lock, limit, handed_back_now);
++        }
++        waiters--;
++        return there;
+     }
+ 
+ private:
+@@ -558,7 +625,7 @@
+     };
+     static constexpr std::size_t MOST_RESULTS = 8;
+ 
+-    void Loop() {
++    void Loop(u32 index) {
+         void* const context = VideoCore::GlRenderThread::MakeLoneContextCurrent();
+         if (!context) {
+             LOG_ERROR(Render_OpenGL, "Compiler thread: without a context, no program is made");
+@@ -568,7 +635,7 @@
+             Job job;
+             {
+                 std::unique_lock lock{mutex};
+-                if (jobs.empty() && worked) {
++                if (jobs.empty() && worked && busy == 0) {
+                     worked = false;
+                     lock.unlock();
+ #if defined(__GLIBC__)
+@@ -577,14 +644,17 @@
+ #endif
+                     lock.lock();
+                 }
+-                wake.wait(lock, [this] {
+-                    return quit || (!jobs.empty() && results.size() < MOST_RESULTS);
++                wake.wait(lock, [this, index] {
++                    return quit || (!jobs.empty() &&
++                                    (results.size() < MOST_RESULTS || waiters > 0) &&
++                                    (index < 2 || AsyncMemAvailableKb() > third_worker_floor_kb));
+                 });
+                 if (quit) {
+                     break;
+                 }
+                 job = std::move(jobs.front());
+                 jobs.pop_front();
++                busy++;
+             }
+             worked = true;
+             Result result{.unique_identifier = job.unique_identifier,
+@@ -600,6 +670,7 @@
+                 std::scoped_lock lock{mutex};
+                 results.push_back(std::move(result));
+                 has_results.store(true, std::memory_order_relaxed);
++                busy--;
+             }
+             handed_back.notify_all();
+         }
+@@ -607,6 +678,7 @@
+     }
+ 
+     static void Compile(const Job& job, Result& result) {
++        // CAND3_TEST_HOOK
+         const GLuint vs = LoadShader(*job.vs, GL_VERTEX_SHADER, "");
+         const GLuint fs = LoadShader(*job.fs, GL_FRAGMENT_SHADER, "");
+         const GLuint program = LoadProgram(false, std::array{vs, GLuint{0}, fs}, "");
+@@ -628,6 +700,8 @@
+         glFlush();
+     }
+ 
++    const u32 max_workers;
++    const u32 third_worker_floor_kb;
+     std::mutex mutex;
+     std::condition_variable wake;
+     std::condition_variable handed_back;
+@@ -635,7 +709,9 @@
+     std::vector<Result> results;
+     std::atomic<bool> has_results{false};
+     bool quit{};
+-    std::thread thread;
++    u32 busy{};
++    u32 waiters{};
++    std::vector<std::thread> threads;
+ };
+ 
+ class ShaderProgramManager::Impl {
+@@ -662,9 +738,22 @@
+             async_mode = AsyncShadersWanted();
+             async_trivial_vs = std::make_shared<const std::string>(
+                 GLSL::GenerateTrivialVertexShader(driver.HasClipCullDistance(), separable));
+-            async_compiler = std::make_unique<AsyncCompiler>();
+-            LOG_INFO(Render_OpenGL, "Programs are compiled on a thread of their own{}",
+-                     async_mode == 2 ? ", and waited for" : "; draws without one are left out");
++            if (async_mode == 3) {
++                async_budget_us = AsyncEnvNumber("AZAHAR_GL_ASYNC_BUDGET_MS", 40, 0, 1000) * 1000;
++                const u32 workers = AsyncEnvNumber("AZAHAR_GL_ASYNC_WORKERS", 2, 1, 3);
++                async_compiler = std::make_unique<AsyncCompiler>(
++                    workers, AsyncEnvNumber("AZAHAR_GL_ASYNC_WORKER3_FLOOR_MB", 200, 0, 100000) *
++                                 1024);
++                LOG_INFO(Render_OpenGL,
++                         "Programs are compiled on {} threads of their own; a frame waits for "
++                         "them {} ms at most, only draws to screen-sized targets are left out",
++                         workers, async_budget_us / 1000);
++            } else {
++                async_compiler = std::make_unique<AsyncCompiler>();
++                LOG_INFO(Render_OpenGL, "Programs are compiled on a thread of their own{}",
++                         async_mode == 2 ? ", and waited for"
++                                         : "; draws without one are left out");
++            }
+         }
+         const bool gl_half_combiners = half_combiners && driver.IsOpenGLES();
+         profile = Pica::Shader::Profile{
+@@ -1324,6 +1413,51 @@
+     double async_longest_ms = 0.0;
+     double async_load_ms = 0.0;
+     std::chrono::steady_clock::time_point async_burst_start{};
++    // Mode 3: what a frame may wait, what it has waited, when it began (steady clock, ns)
++    u32 async_budget_us = 0;
++    std::atomic<u64> async_wait_spent_us{0};
++    std::atomic<s64> async_frame_start_ns{0};
++    double async_waited_ms = 0.0;
++    double async_longest_wait_ms = 0.0;
++    u32 async_waits = 0;
++    u32 async_full_waits = 0;
++
++    static s64 SteadyNs() {
++        return std::chrono::duration_cast<std::chrono::nanoseconds>(
++                   std::chrono::steady_clock::now().time_since_epoch())
++            .count();
++    }
++
++    /// Mode 3: waits for the program as long as the frame's wait allows; true if it is there
++    bool WaitWithinBudget(u64 unique_identifier) {
++        // (Should no frame be shown for a while, the wait is given again)
++        const s64 now = SteadyNs();
++        if (now - async_frame_start_ns.load(std::memory_order_relaxed) > 250'000'000) {
++            async_wait_spent_us.store(0, std::memory_order_relaxed);
++            async_frame_start_ns.store(now, std::memory_order_relaxed);
++        }
++        const u64 spent = async_wait_spent_us.load(std::memory_order_relaxed);
++        if (spent >= async_budget_us) {
++            return false;
++        }
++        const auto start = std::chrono::steady_clock::now();
++        const bool there = async_compiler->WaitFor(
++            unique_identifier, std::chrono::microseconds{async_budget_us - spent});
++        const auto waited = std::chrono::steady_clock::now() - start;
++        async_wait_spent_us.fetch_add(
++            static_cast<u64>(std::chrono::duration_cast<std::chrono::microseconds>(waited).count()),
++            std::memory_order_relaxed);
++        const double ms = std::chrono::duration<double, std::milli>(waited).count();
++        async_waited_ms += ms;
++        async_longest_wait_ms = std::max(async_longest_wait_ms, ms);
++        async_waits++;
++        return there;
++    }
++
++    void BeginFrame() {
++        async_wait_spent_us.store(0, std::memory_order_relaxed);
++        async_frame_start_ns.store(SteadyNs(), std::memory_order_relaxed);
++    }
+ 
+     /// Makes programs of the binaries the compiler thread has handed back
+     void TakeCompiled() {
+@@ -1363,12 +1497,22 @@
+         if (async_pending.empty() && async_made != 0) {
+             LOG_INFO(Render_OpenGL,
+                      "Compiler thread: {} programs in {:.0f} ms ({:.0f} ms of compiling, {:.0f} "
+-                     "the longest; {:.1f} ms to load them here), {} draws left out meanwhile",
++                     "the longest; {:.1f} ms to load them here), {} draws left out meanwhile{}",
+                      async_made,
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() -
+                                                                async_burst_start)
+                          .count(),
+-                     async_compile_ms, async_longest_ms, async_load_ms, async_draws_left_out);
++                     async_compile_ms, async_longest_ms, async_load_ms, async_draws_left_out,
++                     async_mode == 3
++                         ? fmt::format("; waited {} times for a screen draw ({:.0f} ms in all, {:.0f} the "
++                                       "longest) and {} times in full for another",
++                                       async_waits, async_waited_ms, async_longest_wait_ms,
++                                       async_full_waits)
++                         : std::string{});
++            async_waited_ms = 0.0;
++            async_longest_wait_ms = 0.0;
++            async_waits = 0;
++            async_full_waits = 0;
+             async_made = 0;
+             async_draws_left_out = 0;
+             async_compile_ms = 0.0;
+@@ -1378,7 +1522,7 @@
+     }
+ 
+     /// The program of the current sources, if it is there
+-    bool ApplyAsync(OpenGLState& state, bool accurate_mul) {
++    bool ApplyAsync(OpenGLState& state, bool accurate_mul, bool may_skip) {
+         if (async_compiler->HasResults()) {
+             TakeCompiled();
+         }
+@@ -1403,9 +1547,16 @@
+                 async_compiler->Queue(unique_identifier, async_current_vs, async_current_fs,
+                                       accurate_mul);
+             }
+-            if (async_mode == 2) {
++            if (async_mode == 2 || (async_mode == 3 && !may_skip)) {
++                async_full_waits++;
+                 async_compiler->WaitFor(unique_identifier);
+                 TakeCompiled();
++            } else if (async_mode == 3) {
++                // A draw to a screen-sized target waits as long as the frame has left; what it
++                // lacks then it does without (it is drawn again in the next frame)
++                if (WaitWithinBudget(unique_identifier)) {
++                    TakeCompiled();
++                }
+             }
+             handle = FindProgram(unique_identifier);
+             if (handle == 0) {
+@@ -1596,9 +1747,19 @@
+     return impl->current.fs_hash;
+ }
+ 
+-bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul) {
++bool ShaderProgramManager::SkipsDrawsWhenBusy() const {
++    return impl->async_mode == 3;
++}
++
++void ShaderProgramManager::BeginFrame() {
++    if (impl->async_mode == 3) {
++        impl->BeginFrame();
++    }
++}
++
++bool ShaderProgramManager::ApplyTo(OpenGLState& state, bool accurate_mul, bool may_skip) {
+     if (impl->async_mode != 0) {
+-        return impl->ApplyAsync(state, accurate_mul);
++        return impl->ApplyAsync(state, accurate_mul, may_skip);
+     }
+     if (impl->separable) {
+         if (driver.HasBug(DriverBug::ShaderStageChangeFreeze)) {
+diff -ruN a/src/video_core/renderer_opengl/gl_shader_manager.h b/src/video_core/renderer_opengl/gl_shader_manager.h
+--- a/src/video_core/renderer_opengl/gl_shader_manager.h	2026-12-07 02:19:57.855808096 +0900
++++ b/src/video_core/renderer_opengl/gl_shader_manager.h	2026-12-07 02:19:57.862323565 +0900
+@@ -64,7 +64,15 @@
+ 
+     /// False if the program of the shaders in use is not there yet (see
+     /// AZAHAR_GL_ASYNC_SHADERS): the draw is then to be left out
+-    [[nodiscard]] bool ApplyTo(OpenGLState& state, bool accurate_mul);
++    /// may_skip: the draw goes to a screen-sized target, so with AZAHAR_GL_ASYNC_SHADERS=3 it may
++    /// be left out once the wait of this frame is used up (anything else is always waited for)
++    [[nodiscard]] bool ApplyTo(OpenGLState& state, bool accurate_mul, bool may_skip = false);
++
++    /// With AZAHAR_GL_ASYNC_SHADERS=3: true (draws to screen-sized targets may be left out)
++    [[nodiscard]] bool SkipsDrawsWhenBusy() const;
++
++    /// A frame has been shown: the wait that mode 3 allows a frame starts again
++    void BeginFrame();
+ 
+     /// Tells the fragment shader in use from others (for measurements)
+     u64 CurrentFragmentShader() const;
