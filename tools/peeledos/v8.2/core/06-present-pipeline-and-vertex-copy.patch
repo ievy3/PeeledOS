@@ -1,0 +1,1122 @@
+diff -ruN a/src/video_core/gl_timeline.h b/src/video_core/gl_timeline.h
+--- a/src/video_core/gl_timeline.h	1970-01-01 09:00:00.000000000 +0900
++++ b/src/video_core/gl_timeline.h	2026-12-07 14:28:47.356256173 +0900
+@@ -0,0 +1,482 @@
++// cand8 probe (2026-12-07): a per-VBlank timeline of the hand-offs between the emulation thread,
++// the decoder thread, the OpenGL submission and the present. Off unless PEEL_TIMELINE=1; with it
++// off every hook is one test of a static bool. Header only (no CMake change).
++//
++// Names. VB(k) is the k-th VBlank callback on the emulation thread. "Interval k" is the time
++// between VB(k-1) and VB(k): the commands the game hands over in it belong to k, and the image
++// that VB(k) queues for composing is "image k". Image k is shown at VB(k+1), after
++//   gate A  WaitForPresent: image k composed by the decoder (all commands of interval k decoded)
++//   gate B  PresentComposed: the host GPU has finished image k (glClientWaitSync, 1 s), or, with
++//           AZAHAR_GL_RT_LATE_PRESENT=1, image k is left once in a row and image k-1 is shown again
++// and, inside interval k+1, any WaitIdle (gate C): the emulation thread waits for the decoder to
++// have finished EVERYTHING handed over so far, for the reason named.
++//
++// Variables
++//   PEEL_TIMELINE=1                 on
++//   PEEL_TIMELINE_EVERY=N           summary line every N VBlanks (default 300)
++//   PEEL_TIMELINE_FILE=path         also one CSV row per VBlank (finished intervals)
++// Test-only knobs (PC experiments, never set on the device):
++//   PEEL_TIMELINE_TEST_DEC_DELAY_US  (or MK7RT_DEC_DELAY_US) every decoded command sleeps this long
++//   PEEL_TIMELINE_TEST_GL_DELAY_US   an image counts as not finished by the host GPU until this long
++//                                    after its compose ended (a slow GPU / GL worker tail)
++//   PEEL_TIMELINE_TEST_EMU_DELAY_US  the emulation thread sleeps this long at the end of every VBlank callback
++//                                    (a slow game side: the decoder then idles)
++//   PEEL_TIMELINE_TEST_WFP_SLACK=1   gate A lets the decoder be one more image behind, once in a row
++//   PEEL_TIMELINE_TEST_LATE_MAX=N    gate B: up to N images left in a row with AZAHAR_GL_RT_LATE_PRESENT=1 (default 1 = as shipped)
++//   PEEL_TIMELINE_TEST_NO_IDLE=1     gate C: WaitIdle does not wait (timing test only: pictures may be wrong)
++//   PEEL_TIMELINE_TEST_B_NONE=1      gate B: the emulation thread never waits for the host GPU (timing test only: the copy may read an unfinished image)
++#pragma once
++
++#include <algorithm>
++#include <array>
++#include <atomic>
++#include <chrono>
++#include <cstdio>
++#include <cstdlib>
++#include <memory>
++#include <string>
++#include <thread>
++#include "common/common_types.h"
++#include "common/logging/log.h"
++
++namespace VideoCore::Timeline {
++
++inline bool Enabled() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_TIMELINE");
++        return v != nullptr && v[0] == '1';
++    }();
++    return on;
++}
++
++/// Nanoseconds on the host's steady clock since the first call
++inline s64 Now() {
++    static const auto t0 = std::chrono::steady_clock::now();
++    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - t0)
++        .count();
++}
++
++inline long EnvLong(const char* name, long fallback = 0) {
++    const char* v = std::getenv(name);
++    return v != nullptr && v[0] != '\0' ? std::atol(v) : fallback;
++}
++inline long DecDelayUs() {
++    static const long us = [] {
++        long v = EnvLong("PEEL_TIMELINE_TEST_DEC_DELAY_US");
++        return v != 0 ? v : EnvLong("MK7RT_DEC_DELAY_US");
++    }();
++    return us;
++}
++inline long GlDelayUs() {
++    static const long us = EnvLong("PEEL_TIMELINE_TEST_GL_DELAY_US");
++    return us;
++}
++inline long EmuDelayUs() {
++    static const long us = EnvLong("PEEL_TIMELINE_TEST_EMU_DELAY_US");
++    return us;
++}
++inline int LateMax() {
++    // PEEL_GL_PIPELINE_RELAX=1: at most 2 late presents in a row (0 / unset: 1, the cand4 rule;
++    // any larger value is taken as 1, never more than 2). The test knob can go higher.
++    static const int v = [] {
++        int test = static_cast<int>(EnvLong("PEEL_TIMELINE_TEST_LATE_MAX", 1));
++        if (test < 1) {
++            test = 1;
++        }
++        const int relax = EnvLong("PEEL_GL_PIPELINE_RELAX") >= 1 ? 2 : 1;
++        return test > relax ? test : relax;
++    }();
++    return v;
++}
++inline bool BNone() {
++    static const bool on = EnvLong("PEEL_TIMELINE_TEST_B_NONE") == 1;
++    return on;
++}
++inline bool NoIdle() {
++    static const bool on = EnvLong("PEEL_TIMELINE_TEST_NO_IDLE") == 1;
++    return on;
++}
++inline bool WfpSlack() {
++    static const bool on = EnvLong("PEEL_TIMELINE_TEST_WFP_SLACK") == 1;
++    return on;
++}
++
++/// Kinds of items in the decoder's queue
++enum Kind : u32 { KCmdList, KOtherCmd, KSwap, KPresent, KCall, KindCount };
++inline constexpr std::size_t REASONS = 24; ///< >= GPU::WaitReason::Count
++
++/// One interval / VBlank. Fields have one writer thread each (named); read by the emulation
++/// thread when the interval is old enough (3 VBlanks), so relaxed atomics.
++struct Rec {
++    std::atomic<u64> interval{~u64{0}}; ///< which k this slot holds
++    // --- emulation thread
++    std::atomic<s64> vb{};          ///< VB(k) callback entry
++    std::atomic<s64> wfp_in{}, wfp_out{};
++    std::atomic<u32> wfp_waited{};  ///< 1 when it had to wait
++    std::atomic<u32> wfp_slack{};   ///< 1 when the test slack let the decoder stay behind
++    std::atomic<s64> pc_in{}, pc_out{};
++    std::atomic<s64> pc_fence_wait{}; ///< ns blocked in glClientWaitSync of the image shown here
++    std::atomic<u32> pc_flags{};    ///< 1 left (late present), 2 image not finished at entry, 4 no ready image
++    std::atomic<s64> q_present{};   ///< present k put into the queue
++    std::atomic<s64> wi_ns{};       ///< WaitIdle waits inside interval k, summed
++    std::atomic<u32> wi_n{};        ///< of them that waited
++    std::atomic<s64> wi_reason_ns[REASONS]{};
++    std::atomic<u32> wi_reason_n[REASONS]{};
++    std::atomic<s64> wi_pending_sum{}; ///< items still queued at the entry of those waits
++    std::atomic<s64> arr_first{}, arr_last{};
++    std::atomic<u32> arr_n[KindCount]{};
++    // --- decoder thread (keyed by the interval the item was handed over in)
++    std::atomic<s64> dec_start_first{}, dec_end_last{}; ///< first start / last end of the commands (not the present)
++    std::atomic<s64> dec_busy{};    ///< time inside commands
++    std::atomic<s64> dec_starved{}; ///< decoder free, queue empty, waiting for the game to hand something over
++    std::atomic<s64> dec_lag{};     ///< item was there and the decoder free, start later than that (wake-up)
++    std::atomic<u32> dec_n{};
++    std::atomic<s64> gl_first{}, gl_last{}, gl_ns{}; ///< Draw() calls on the decoder thread
++    std::atomic<u32> gl_draws{};
++    std::atomic<s64> cmp_arrival{}, cmp_start{}, cmp_end{}; ///< the present item of interval k
++    std::atomic<s64> cmp_sync_ns{};  ///< glFenceSync + flush at the end of the compose (a glthread drain)
++};
++
++constexpr std::size_t RING = 256;
++
++struct State {
++    std::unique_ptr<std::array<Rec, RING>> recs;
++    std::atomic<u64> interval{0};       ///< interval being filled by the game (emulation thread writes)
++    std::atomic<u64> dec_interval{0};   ///< interval of the item the decoder is on
++    std::atomic<s64> dec_prev_end{0};   ///< decoder thread: end of its previous item
++    std::atomic<s64> idle_work_ns{0};   ///< decoder thread: DoIdleWork time while the queue was empty
++    std::atomic<u64> reported_to{0};
++    std::FILE* csv{};
++    long every{300};
++    // the emulation thread's open waits
++    s64 prev_vb{0};
++};
++inline State& S() {
++    static State* const sp = [] {
++        State* const stp = new State;
++        State& st = *stp;
++        st.recs = std::make_unique<std::array<Rec, RING>>();
++        st.every = EnvLong("PEEL_TIMELINE_EVERY", 300);
++        if (const char* f = std::getenv("PEEL_TIMELINE_FILE"); f != nullptr && f[0] != '\0') {
++            st.csv = std::fopen(f, "w");
++            if (st.csv != nullptr) {
++                std::fputs("k,period_ms,wfp_wait_ms,wfp_slack,pc_fence_wait_ms,pc_flags,wi_wait_ms,wi_n,"
++                           "emu_busy_ms,arr_first_ms,arr_last_ms,n_cmdlist,n_other,dec_busy_ms,"
++                           "dec_starved_ms,dec_lag_ms,gl_draws,gl_ms,gl_first_ms,gl_last_ms,"
++                           "dec_first_rel_vb_ms,cmds_done_rel_vb_ms,cmp_start_rel_vb_ms,"
++                           "cmp_end_rel_vb_ms,cmp_sync_ms,wfp_slack_ms,pc_copy_swap_ms,u_rel_ms,pcmds_end_rel_ms,pcmp_end_rel_ms,reason_top\n",
++                           st.csv);
++            }
++        }
++        return stp;
++    }();
++    return *sp;
++}
++inline Rec& R(u64 k) {
++    Rec& r = (*S().recs)[k % RING];
++    if (r.interval.load(std::memory_order_relaxed) != k) {
++        // (a slot is reused after RING VBlanks; reports read only intervals up to 3 old)
++        r.vb = 0; r.wfp_in = 0; r.wfp_out = 0; r.wfp_waited = 0; r.wfp_slack = 0; r.pc_in = 0;
++        r.pc_out = 0; r.pc_fence_wait = 0; r.pc_flags = 0; r.q_present = 0; r.wi_ns = 0; r.wi_n = 0;
++        for (auto& x : r.wi_reason_ns) x = 0;
++        for (auto& x : r.wi_reason_n) x = 0;
++        r.wi_pending_sum = 0; r.arr_first = 0; r.arr_last = 0;
++        for (auto& x : r.arr_n) x = 0;
++        r.dec_start_first = 0; r.dec_end_last = 0; r.dec_busy = 0; r.dec_starved = 0; r.dec_lag = 0;
++        r.dec_n = 0; r.gl_first = 0; r.gl_last = 0; r.gl_ns = 0; r.gl_draws = 0; r.cmp_arrival = 0;
++        r.cmp_start = 0; r.cmp_end = 0; r.cmp_sync_ns = 0;
++        r.interval.store(k, std::memory_order_relaxed);
++    }
++    return r;
++}
++inline void Add(std::atomic<s64>& a, s64 v) { a.store(a.load(std::memory_order_relaxed) + v, std::memory_order_relaxed); }
++inline void Min(std::atomic<s64>& a, s64 v) { const s64 o = a.load(std::memory_order_relaxed); if (o == 0 || v < o) a.store(v, std::memory_order_relaxed); }
++inline void Max(std::atomic<s64>& a, s64 v) { if (v > a.load(std::memory_order_relaxed)) a.store(v, std::memory_order_relaxed); }
++
++// ---- hooks -------------------------------------------------------------------------------
++
++/// Impl::Queue (any thread, normally the emulation thread): the item arrives. Returns the
++/// interval and the time to keep with the item.
++inline void Arrive(u32 kind, u64& interval, s64& at) {
++    at = Now();
++    interval = S().interval.load(std::memory_order_relaxed);
++    Rec& r = R(interval);
++    Min(r.arr_first, at);
++    Max(r.arr_last, at);
++    r.arr_n[kind].fetch_add(1, std::memory_order_relaxed);
++    if (kind == KPresent) {
++        r.q_present.store(at, std::memory_order_relaxed);
++    }
++}
++
++/// Decoder thread, before and after one item
++inline s64 ItemBegin(u64 interval) {
++    S().dec_interval.store(interval, std::memory_order_relaxed);
++    return Now();
++}
++inline void ItemEnd(u32 kind, u64 interval, s64 arrival, s64 start) {
++    const s64 end = Now();
++    State& st = S();
++    Rec& r = R(interval);
++    const s64 prev_end = st.dec_prev_end.load(std::memory_order_relaxed);
++    // free since prev_end; the item was there from `arrival`
++    const s64 starved = prev_end == 0 ? 0 : std::max<s64>(0, arrival - prev_end);
++    const s64 lag = std::max<s64>(0, start - std::max(arrival, prev_end));
++    Add(r.dec_starved, starved);
++    Add(r.dec_lag, lag);
++    if (kind == KPresent) {
++        r.cmp_arrival.store(arrival, std::memory_order_relaxed);
++        r.cmp_start.store(start, std::memory_order_relaxed);
++        r.cmp_end.store(end, std::memory_order_relaxed);
++    } else {
++        Add(r.dec_busy, end - start);
++        r.dec_n.fetch_add(1, std::memory_order_relaxed);
++        Min(r.dec_start_first, start);
++        Max(r.dec_end_last, end);
++    }
++    st.dec_prev_end.store(end, std::memory_order_relaxed);
++}
++
++/// Rasterizer Draw() on the decoder thread
++struct DrawScope {
++    s64 start{};
++    DrawScope() {
++        if (Enabled()) start = Now();
++    }
++    ~DrawScope() {
++        if (start != 0) {
++            const s64 end = Now();
++            Rec& r = R(S().dec_interval.load(std::memory_order_relaxed));
++            Min(r.gl_first, start);
++            Max(r.gl_last, end);
++            Add(r.gl_ns, end - start);
++            r.gl_draws.fetch_add(1, std::memory_order_relaxed);
++        }
++    }
++};
++
++/// Decoder thread, ComposeFrame: ns spent in glFenceSync + glFlush (a glthread drain)
++inline void ComposeSync(s64 ns) {
++    R(S().dec_interval.load(std::memory_order_relaxed)).cmp_sync_ns.store(ns, std::memory_order_relaxed);
++}
++
++/// Emulation thread, GPU::WaitIdle that waited
++inline void IdleWait(u32 reason, s64 ns, u32 pending) {
++    Rec& r = R(S().interval.load(std::memory_order_relaxed));
++    Add(r.wi_ns, ns);
++    r.wi_n.fetch_add(1, std::memory_order_relaxed);
++    if (reason < REASONS) {
++        Add(r.wi_reason_ns[reason], ns);
++        r.wi_reason_n[reason].fetch_add(1, std::memory_order_relaxed);
++    }
++    Add(r.wi_pending_sum, pending);
++}
++
++/// Emulation thread: VBlank callback entry. Returns k (the interval that ends now).
++inline u64 VBlankBegin() {
++    const u64 k = S().interval.load(std::memory_order_relaxed);
++    R(k).vb.store(Now(), std::memory_order_relaxed);
++    return k;
++}
++inline void WfpDone(u64 k, s64 in, s64 out, bool waited, bool slack) {
++    Rec& r = R(k);
++    r.wfp_in.store(in, std::memory_order_relaxed);
++    r.wfp_out.store(out, std::memory_order_relaxed);
++    r.wfp_waited.store(waited ? 1 : 0, std::memory_order_relaxed);
++    r.wfp_slack.store(slack ? 1 : 0, std::memory_order_relaxed);
++}
++/// Emulation thread, PresentComposed (all its exits)
++struct PcScope {
++    bool on;
++    s64 in{};
++    s64 fence_wait{};
++    u32 flags{};
++    u64 k{};
++    PcScope() : on(Enabled()) {
++        if (on) {
++            in = Now();
++            k = S().interval.load(std::memory_order_relaxed);
++        }
++    }
++    ~PcScope() {
++        if (on) {
++            Rec& r = R(k);
++            r.pc_in.store(in, std::memory_order_relaxed);
++            r.pc_out.store(Now(), std::memory_order_relaxed);
++            r.pc_fence_wait.store(fence_wait, std::memory_order_relaxed);
++            r.pc_flags.store(flags, std::memory_order_relaxed);
++        }
++    }
++};
++
++// ---- report ------------------------------------------------------------------------------
++
++struct Agg {
++    double n = 0, period = 0, wfp = 0, pcsw = 0, pcw = 0, wi = 0, emu_busy = 0, dec_busy = 0, starved = 0, lag = 0,
++           gl = 0, draws = 0, cmds = 0, cmp_lag = 0, cmp_dur = 0, cmp_sync = 0, cmds_done_rel = 0,
++           cmp_end_rel = 0, arr_first = 0, arr_last = 0, dec_first = 0, wfp_slack_ms = 0;
++    double wfp_n = 0, slack_n = 0, left_n = 0, unfin_n = 0, noimg_n = 0, pcw_n = 0, wi_cnt = 0;
++    double gate_a = 0, gate_b = 0, gate_c = 0, gate_none = 0; ///< VBlanks whose largest emu wait was this
++    double reason_ns[REASONS] = {};
++    double reason_n[REASONS] = {};
++    double pend = 0;
++};
++
++/// Emulation thread, end of VB(k) callback: report intervals that are certainly finished
++inline void VBlankEnd(u64 k, const char* const* reason_names) {
++    State& st = S();
++    S().interval.store(k + 1, std::memory_order_relaxed);
++    if (k < 8) {
++        return;
++    }
++    // interval j is finished when VB(j+2) has passed (image j composed by VB(j+1), commands done)
++    const u64 upto = k - 3;
++    static Agg agg;
++    static u64 since = 0;
++    static std::array<double, 4> unused{};
++    (void)unused;
++    for (u64 j = st.reported_to.load(std::memory_order_relaxed) + 1; j <= upto; j++) {
++        Rec& r = R(j);
++        if (r.interval.load(std::memory_order_relaxed) != j) {
++            continue;
++        }
++        Rec& prev = R(j - 1);
++        Rec& next = R(j + 1);
++        const s64 vb = r.vb.load(), vb_prev = prev.vb.load();
++        if (vb == 0 || vb_prev == 0) {
++            continue;
++        }
++        auto ms = [](s64 ns) { return static_cast<double>(ns) / 1e6; };
++        const double period = ms(vb - vb_prev);
++        // waits in VB(j) (emulation thread): gate A, gate B, and inside interval j gate C
++        // (VB(j-1)'s callback runs after its timestamp, so its gate waits are inside this period)
++        const double wfp = prev.wfp_waited.load() ? ms(prev.wfp_out.load() - prev.wfp_in.load()) : 0.0;
++        const double pcw = ms(prev.pc_fence_wait.load());
++        const double wi = ms(r.wi_ns.load());
++        // present copy + the frontend's swap (video_cb): inside PresentComposed, not the fence wait
++        const double pc_swap = ms(prev.pc_out.load() - prev.pc_in.load() - prev.pc_fence_wait.load());
++        const double busy = std::max(0.0, period - wfp - pcw - wi - pc_swap);
++        const s64 first_start = r.dec_start_first.load();
++        const s64 cmds_end = r.dec_end_last.load();
++        const s64 cmp_start = r.cmp_start.load(), cmp_end = r.cmp_end.load();
++        agg.n += 1;
++        agg.period += period; agg.wfp += wfp; agg.pcsw += pc_swap; agg.pcw += pcw; agg.wi += wi; agg.emu_busy += busy;
++        agg.dec_busy += ms(r.dec_busy.load());
++        agg.starved += ms(r.dec_starved.load());
++        agg.lag += ms(r.dec_lag.load());
++        agg.gl += ms(r.gl_ns.load());
++        agg.draws += r.gl_draws.load();
++        agg.cmds += r.dec_n.load();
++        agg.wfp_n += prev.wfp_waited.load() ? 1 : 0;
++        agg.slack_n += prev.wfp_slack.load();
++        agg.wfp_slack_ms += 0;
++        const u32 fl = prev.pc_flags.load();
++        agg.left_n += (fl & 1) ? 1 : 0;
++        agg.unfin_n += (fl & 2) ? 1 : 0;
++        agg.noimg_n += (fl & 4) ? 1 : 0;
++        agg.pcw_n += prev.pc_fence_wait.load() > 50000 ? 1 : 0;
++        agg.wi_cnt += r.wi_n.load();
++        agg.pend += r.wi_n.load() != 0 ? static_cast<double>(r.wi_pending_sum.load()) / r.wi_n.load() : 0.0;
++        for (std::size_t i = 0; i < REASONS; i++) {
++            agg.reason_ns[i] += ms(r.wi_reason_ns[i].load());
++            agg.reason_n[i] += r.wi_reason_n[i].load();
++        }
++        if (r.arr_first.load() != 0) {
++            agg.arr_first += ms(r.arr_first.load() - vb_prev);
++            agg.arr_last += ms(r.arr_last.load() - vb_prev);
++        }
++        if (first_start != 0) {
++            agg.dec_first += ms(first_start - vb_prev);
++            agg.cmds_done_rel += ms(cmds_end - vb); // after VB(j): the decoder still on interval j
++        }
++        if (cmp_start != 0) {
++            agg.cmp_lag += ms(cmp_start - vb);
++            agg.cmp_dur += ms(cmp_end - cmp_start);
++            agg.cmp_end_rel += ms(cmp_end - vb);
++            agg.cmp_sync += ms(r.cmp_sync_ns.load());
++        }
++        // which gate was the emulation thread's largest wait in this VBlank
++        if (std::max({wfp, pcw, wi}) < 0.1) {
++            agg.gate_none += 1;
++        } else if (wfp >= pcw && wfp >= wi) {
++            agg.gate_a += 1;
++        } else if (pcw >= wi) {
++            agg.gate_b += 1;
++        } else {
++            agg.gate_c += 1;
++        }
++        // the slack of gate A for the image of interval j-1 shown here: decoder finished before the emulation arrived?
++        if (st.csv != nullptr) {
++            std::size_t top = 0;
++            for (std::size_t i = 1; i < REASONS; i++) {
++                if (r.wi_reason_ns[i].load() > r.wi_reason_ns[top].load()) top = i;
++            }
++            const s64 pcs = prev.cmp_end.load();
++            std::fprintf(st.csv,
++                         "%llu,%.3f,%.3f,%u,%.3f,%u,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%.3f,%.3f,%.3f,%u,%.3f,%.3f,"
++                         "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s\n",
++                         static_cast<unsigned long long>(j), period, wfp, prev.wfp_slack.load(), pcw,
++                         fl, wi, r.wi_n.load(), busy,
++                         r.arr_first.load() ? ms(r.arr_first.load() - vb_prev) : -1.0,
++                         r.arr_last.load() ? ms(r.arr_last.load() - vb_prev) : -1.0,
++                         r.arr_n[KCmdList].load(),
++                         r.arr_n[KOtherCmd].load() + r.arr_n[KSwap].load() + r.arr_n[KCall].load(),
++                         ms(r.dec_busy.load()), ms(r.dec_starved.load()), ms(r.dec_lag.load()),
++                         r.gl_draws.load(), ms(r.gl_ns.load()),
++                         r.gl_first.load() ? ms(r.gl_first.load() - vb_prev) : -1.0,
++                         r.gl_last.load() ? ms(r.gl_last.load() - vb_prev) : -1.0,
++                         first_start ? ms(first_start - vb) : 0.0, cmds_end ? ms(cmds_end - vb) : 0.0,
++                         cmp_start ? ms(cmp_start - vb) : 0.0, cmp_end ? ms(cmp_end - vb) : 0.0,
++                         ms(r.cmp_sync_ns.load()), pcs != 0 ? ms(vb - pcs) : 0.0, pc_swap,
++                         prev.q_present.load() ? ms(prev.q_present.load() - vb_prev) : -1.0,
++                         prev.dec_end_last.load() ? ms(prev.dec_end_last.load() - vb_prev) : -1.0,
++                         prev.cmp_end.load() ? ms(prev.cmp_end.load() - vb_prev) : -1.0,
++                         reason_names != nullptr && r.wi_reason_ns[top].load() > 0 ? reason_names[top] : "-");
++        }
++        (void)next;
++    }
++    st.reported_to.store(upto, std::memory_order_relaxed);
++    since++;
++    if (static_cast<long>(since) >= st.every && agg.n > 0) {
++        since = 0;
++        const double n = agg.n;
++        std::string top;
++        {
++            std::array<std::size_t, REASONS> idx{};
++            for (std::size_t i = 0; i < REASONS; i++) idx[i] = i;
++            std::sort(idx.begin(), idx.end(), [&](std::size_t a, std::size_t b) { return agg.reason_ns[a] > agg.reason_ns[b]; });
++            for (std::size_t t = 0; t < 4; t++) {
++                const std::size_t i = idx[t];
++                if (agg.reason_ns[i] <= 0) break;
++                char buf[160];
++                std::snprintf(buf, sizeof(buf), "%s%s %.2f ms (%.2f/vb)", top.empty() ? "" : ", ",
++                              reason_names != nullptr ? reason_names[i] : "?", agg.reason_ns[i] / n,
++                              agg.reason_n[i] / n);
++                top += buf;
++            }
++        }
++        LOG_INFO(HW_GPU,
++                 "Timeline over {:.0f} VBlanks: period {:.2f} ms = emulation busy {:.2f} + gate A "
++                 "(WaitForPresent) {:.2f} ({:.0f}pct of VBlanks waited, {:.0f}pct with test slack) + gate B (present "
++                 "fence) {:.2f} ({:.0f}pct waited >0.05 ms; {:.0f}pct left late, {:.0f}pct not finished at entry, "
++                 "{:.0f}pct no image) + present copy and frontend swap {:.2f} + gate C (WaitIdle) {:.2f} ({:.1f} waits/vb, {:.1f} items queued at entry: {}); "
++                 "binding wait per VBlank: A {:.0f}pct, B {:.0f}pct, C {:.0f}pct, none {:.0f}pct; hand-over in interval: "
++                 "first {:.2f} ms, last {:.2f} ms after VB(k-1); decoder: {:.1f} commands busy {:.2f} ms "
++                 "(GL draws {:.1f}, {:.2f} ms inside them), starved {:.2f} ms (idle work {:.2f}), wake-up lag {:.2f} ms; first "
++                 "command starts {:.2f} ms after VB(k-1), last command ends {:+.2f} ms from VB(k), compose "
++                 "starts {:+.2f} ms and ends {:+.2f} ms from VB(k) (lasts {:.2f}, glFenceSync+flush {:.2f})",
++                 n, agg.period / n, agg.emu_busy / n, agg.wfp / n, 100 * agg.wfp_n / n, 100 * agg.slack_n / n,
++                 agg.pcw / n, 100 * agg.pcw_n / n, 100 * agg.left_n / n, 100 * agg.unfin_n / n, 100 * agg.noimg_n / n, agg.pcsw / n,
++                 agg.wi / n, agg.wi_cnt / n, agg.pend / n, top, 100 * agg.gate_a / n, 100 * agg.gate_b / n,
++                 100 * agg.gate_c / n, 100 * agg.gate_none / n, agg.arr_first / n, agg.arr_last / n,
++                 agg.cmds / n, agg.dec_busy / n, agg.draws / n, agg.gl / n, agg.starved / n,
++                 static_cast<double>(st.idle_work_ns.exchange(0)) / 1e6 / n, agg.lag / n, agg.dec_first / n,
++                 agg.cmds_done_rel / n, agg.cmp_lag / n, agg.cmp_end_rel / n, agg.cmp_dur / n, agg.cmp_sync / n);
++        agg = Agg{};
++        if (st.csv != nullptr) {
++            std::fflush(st.csv);
++        }
++    }
++}
++
++} // namespace VideoCore::Timeline
+diff -ruN a/src/video_core/gpu.cpp b/src/video_core/gpu.cpp
+--- a/src/video_core/gpu.cpp	2026-12-07 14:28:45.720623215 +0900
++++ b/src/video_core/gpu.cpp	2026-12-07 14:28:47.354128810 +0900
+@@ -341,6 +341,12 @@
+             lock.unlock();
+             const auto idle_start = std::chrono::steady_clock::now();
+             const bool worked = impl->rasterizer->DoIdleWork(true);
++            if (worked && Timeline::Enabled()) {
++                Timeline::S().idle_work_ns.fetch_add(
++                    std::chrono::duration_cast<std::chrono::nanoseconds>(
++                        std::chrono::steady_clock::now() - idle_start).count(),
++                    std::memory_order_relaxed);
++            }
+             if (worked) {
+                 vblank_busy_ns += static_cast<u64>(
+                     std::chrono::duration_cast<std::chrono::nanoseconds>(
+@@ -380,6 +386,7 @@
+         impl->working_early = next.early;
+         impl->working_raised.clear();
+         lock.unlock();
++        const s64 tl_start = Timeline::Enabled() ? Timeline::ItemBegin(next.tl_interval) : 0;
+         const auto start = std::chrono::steady_clock::now();
+         const bool is_command = !next.is_swap && !next.is_present && !next.call;
+         if (next.call) {
+@@ -407,6 +414,9 @@
+                 impl->pica.UseCalledLists(next.has_called_lists ? &next.called_lists : nullptr,
+                                           next.called_bytes.data());
+             }
++            if (const long delay_us = Timeline::DecDelayUs(); delay_us > 0) [[unlikely]] {
++                std::this_thread::sleep_for(std::chrono::microseconds{delay_us});
++            }
+             impl->memory.SetGpuReader(next.command.id != Service::GSP::CommandId::SubmitCmdList);
+             if (!next.snapshot_pages.empty()) {
+                 impl->memory.UseGpuSnapshot(next.snapshot_pages, next.snapshot_bytes.data());
+@@ -450,6 +460,9 @@
+                 }
+             }
+         }
++        if (Timeline::Enabled()) {
++            Timeline::ItemEnd(next.tl_kind, next.tl_interval, next.tl_arrival, tl_start);
++        }
+         impl->done_seq.store(next.seq);
+         if (next.list_copy.capacity() != 0 || next.called_lists.capacity() != 0 ||
+             next.called_bytes.capacity() != 0 || next.snapshot_pages.capacity() != 0 ||
+@@ -731,6 +744,11 @@
+             }
+         }
+         ++impl->queued_seq;
++        if (Timeline::Enabled()) {
++            item.tl_kind = command.id == Service::GSP::CommandId::SubmitCmdList ? Timeline::KCmdList
++                                                                                 : Timeline::KOtherCmd;
++            Timeline::Arrive(item.tl_kind, item.tl_interval, item.tl_arrival);
++        }
+         impl->queued.push_back(std::move(item));
+         ++impl->pending;
+         impl->has_pending.store(true);
+@@ -907,9 +925,21 @@
+     return targets;
+ }
+ 
++namespace {
++constexpr const char* TL_WAIT_NAMES[Timeline::REASONS] = {
++    "other", "command", "register", "swap", "vblank", "memory access", "mapping", "nothing to run",
++    "read newer", "read gpu-written", "read watched", "write surface", "write watched", "write vertex",
++    "write index", "write texture", "write called list", "write other ref", "write beside ref",
++    "write gpu-written", "write beside gpu-written", "?", "?", "?"};
++} // namespace
++
+ void GPU::WaitForPresent() {
+-    const auto done = [this] { return impl->presents_done.load() >= impl->presents_queued; };
++    // PEEL_TIMELINE_TEST_WFP_SLACK=1 (test only): the decoder may be one more image behind, but not
++    // twice in a row (the same rule as the late present has for the host GPU)
++    const u64 slack = Timeline::WfpSlack() && !impl->tl_slack_last ? 1 : 0;
++    const auto done = [this, slack] { return impl->presents_done.load() + slack >= impl->presents_queued; };
+     if (done()) {
++        impl->tl_slack_last = impl->presents_done.load() < impl->presents_queued;
+         return;
+     }
+     const Common::FrameTrace::Scope frame_trace{Common::FrameTrace::Cat::WaitVBlank};
+@@ -928,6 +958,7 @@
+                                      std::chrono::steady_clock::now() - start)
+                                      .count(),
+                                  std::memory_order_relaxed);
++    impl->tl_slack_last = impl->presents_done.load() < impl->presents_queued;
+ }
+ 
+ bool GPU::HasPendingWork() const {
+@@ -943,7 +974,12 @@
+         return;
+     }
+     impl->touched[static_cast<std::size_t>(reason)].fetch_add(1, std::memory_order_relaxed);
++    if (Timeline::NoIdle() && reason != WaitReason::Other && reason != WaitReason::MapPages) [[unlikely]] {
++        DeliverInterrupts();
++        return;
++    }
+     if (impl->has_pending.load()) {
++        const u32 tl_pending = impl->pending;
+         const Common::FrameTrace::Scope frame_trace{Common::FrameTrace::Cat::WaitGpu};
+         const auto start = std::chrono::steady_clock::now();
+         // What is left is mostly less than going to sleep and being woken takes
+@@ -962,6 +998,12 @@
+                                          std::chrono::steady_clock::now() - start)
+                                          .count(),
+                                      std::memory_order_relaxed);
++        if (Timeline::Enabled()) {
++            Timeline::IdleWait(static_cast<u32>(reason),
++                               std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                   std::chrono::steady_clock::now() - start).count(),
++                               tl_pending);
++        }
+     }
+     DeliverInterrupts();
+ }
+@@ -1907,7 +1949,17 @@
+         // The decoder works behind the game: at a VBlank it may still be on what was handed
+         // over since the VBlank before, and on no more than that. Its composing of the image
+         // goes into the queue in its place, and the frame ends here for the emulation only.
++        u64 tl_k = 0;
++        s64 tl_wfp_in = 0;
++        if (Timeline::Enabled()) {
++            tl_k = Timeline::VBlankBegin();
++            tl_wfp_in = Timeline::Now();
++        }
+         WaitForPresent();
++        if (Timeline::Enabled()) {
++            const s64 tl_out = Timeline::Now();
++            Timeline::WfpDone(tl_k, tl_wfp_in, tl_out, tl_out - tl_wfp_in > 5000, impl->tl_slack_last);
++        }
+         // (Where the image is composed for another thread to show: the one of the VBlank
+         // before, which is done now)
+         impl->renderer->PresentComposed();
+@@ -1933,6 +1985,13 @@
+         ++impl->presents_queued;
+         impl->Queue(std::move(item));
+         impl->renderer->EndEmulatedFrame();
++        if (Timeline::Enabled()) {
++            Timeline::VBlankEnd(tl_k, TL_WAIT_NAMES);
++            if (const long delay_us = Timeline::EmuDelayUs(); delay_us > 0) {
++                // test: the game computes this long before it hands anything over
++                std::this_thread::sleep_for(std::chrono::microseconds{delay_us});
++            }
++        }
+ 
+         impl->timing.ScheduleEvent(FRAME_TICKS - cycles_late, impl->vblank_event);
+         return;
+diff -ruN a/src/video_core/gpu_impl.h b/src/video_core/gpu_impl.h
+--- a/src/video_core/gpu_impl.h	2026-12-07 14:28:45.717260329 +0900
++++ b/src/video_core/gpu_impl.h	2026-12-07 14:28:47.296303295 +0900
+@@ -24,6 +24,7 @@
+ #include "core/hle/service/gsp/gsp_interrupt.h"
+ #include "core/hle/service/plgldr/plgldr.h"
+ #include "video_core/debug_utils/debug_utils.h"
++#include "video_core/gl_timeline.h"
+ #include "video_core/gpu.h"
+ #include "video_core/gpu_debugger.h"
+ #include "video_core/gpu_impl.h"
+@@ -80,6 +81,10 @@
+         std::chrono::steady_clock::time_point queued_at{};
+         /// Its place among the commands of the game's frame
+         u32 ordinal{};
++        /// PEEL_TIMELINE: the interval it was handed over in, when, and what kind of item
++        u64 tl_interval{};
++        s64 tl_arrival{};
++        u32 tl_kind{};
+         /// Its number among all that was handed over
+         u64 seq{};
+         /// Copies of the pages the game keeps writing, as they were at hand-over
+@@ -148,6 +153,8 @@
+     bool stop_decoder{};
+     /// Images handed to the decoder to compose (emulation thread) and composed by it
+     u64 presents_queued{};
++    /// Test slack of WaitForPresent (PEEL_TIMELINE_TEST_WFP_SLACK): the last wait relied on it
++    bool tl_slack_last{};
+     std::atomic<u64> presents_done{};
+ 
+     /// The number of the last item handed over (emulation thread) and of the last one done
+@@ -176,6 +183,15 @@
+ 
+     void Queue(QueuedCommand&& item) {
+         item.seq = ++queued_seq;
++        if (Timeline::Enabled()) {
++            item.tl_kind = item.is_present ? Timeline::KPresent
++                           : item.is_swap  ? Timeline::KSwap
++                           : item.call     ? Timeline::KCall
++                           : item.command.id == Service::GSP::CommandId::SubmitCmdList
++                               ? Timeline::KCmdList
++                               : Timeline::KOtherCmd;
++            Timeline::Arrive(item.tl_kind, item.tl_interval, item.tl_arrival);
++        }
+         {
+             std::scoped_lock lock{decoder_mutex};
+             queued.push_back(std::move(item));
+diff -ruN a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-07 14:28:45.647921809 +0900
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-07 14:28:47.296192058 +0900
+@@ -16,6 +16,7 @@
+ #include "core/core.h"
+ #include "core/loader/loader.h"
+ #include "video_core/frame_liveness.h"
++#include "video_core/gl_timeline.h"
+ #include "video_core/gl_render_thread.h"
+ #include "video_core/gpu.h"
+ #include "video_core/pica/pica_core.h"
+@@ -57,6 +58,32 @@
+     return on;
+ }
+ 
++/// PEEL_GL_VERTEX_COPY_FAST=1 (default off): see RasterizerOpenGL::SetupVertexArray
++bool VertexCopyFast() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_GL_VERTEX_COPY_FAST");
++        return v != nullptr && (v[0] == '1' || v[0] == '2');
++    }();
++    return on;
++}
++/// PEEL_GL_VERTEX_COPY_FAST=2: as 1, but a poor hit rate does not pause it (for measuring)
++bool VertexCopyNoPause() {
++    static const bool on = [] {
++        const char* v = std::getenv("PEEL_GL_VERTEX_COPY_FAST");
++        return v != nullptr && v[0] == '2';
++    }();
++    return on;
++}
++inline u64 VertexCopyNow() {
++    return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                std::chrono::steady_clock::now().time_since_epoch())
++                                .count());
++}
++constexpr u32 VERTEX_COPY_MAX_BYTES = 128 * 1024;        ///< bigger loaders are always copied
++constexpr std::size_t VERTEX_COPY_BUDGET = 1024 * 1024;   ///< shadow bytes kept, all together
++constexpr u64 VERTEX_COPY_WINDOW = 512;                   ///< lookups per review
++constexpr u64 VERTEX_COPY_PAUSE = 4096;                   ///< lookups skipped after a poor window
++
+ /// PEEL_GL_CHECK_INDEX=1 (default off): see RasterizerOpenGL::CheckIndexRead
+ bool IndexCheckOn() {
+     static const bool on = [] {
+@@ -293,9 +320,38 @@
+         return result;                                                                             \
+     }
+ 
++void RasterizerOpenGL::DropVertexCopies() {
++    for (auto& entry : vertex_copy) {
++        entry.epoch = ~u64{0};
++        std::vector<u8>().swap(entry.shadow);
++    }
++    vertex_copy_bytes = 0;
++}
++
+ void RasterizerOpenGL::TickFrame() {
+     res_cache.TickFrame();
+     frame_number++;
++    if (VertexCopyFast() && frame_number % 300 == 0) {
++        auto& s = vertex_copy_stats;
++        LOG_INFO(Render_OpenGL,
++                 "vertex copy fast, per VBlank: {:.1f} lookups, {:.1f} hits, {:.1f} stored, "
++                 "{:.2f} over budget, {:.2f} too big; {:.1f} KiB copied, {:.1f} KiB not copied, "
++                 "{:.1f} KiB shadowed; {:.2f} unreferenced loaders ({:.2f} KiB skipped); "
++                 "time a VBlank: {:.3f} ms copying, {:.3f} ms shadow copies, {:.3f} ms compares, "
++                 "{:.3f} ms estimated saved; {} pauses so far ({} for no net gain), shadow {} KiB",
++                 s.lookups / 300.0, s.hits / 300.0, s.stored / 300.0, s.over_budget / 300.0,
++                 s.too_big / 300.0, s.bytes_copied / 1024.0 / 300.0, s.bytes_saved / 1024.0 / 300.0,
++                 s.bytes_shadowed / 1024.0 / 300.0, s.unreferenced / 300.0,
++                 s.unreferenced_bytes / 1024.0 / 300.0, s.bytes_copied_ns / 1e6 / 300.0,
++                 s.shadow_ns / 1e6 / 300.0, s.compare_ns / 1e6 / 300.0,
++                 s.saved_ns_est / 1e6 / 300.0, s.pauses, s.net_pauses, vertex_copy_bytes / 1024);
++        const VertexCopyStats keep = s;
++        s = VertexCopyStats{};
++        s.pauses = keep.pauses; s.net_pauses = keep.net_pauses; s.paused_for = keep.paused_for;
++        s.win_lookups = keep.win_lookups; s.win_hits = keep.win_hits;
++        s.win_copy_bytes = keep.win_copy_bytes; s.win_copy_ns = keep.win_copy_ns;
++        s.win_hit_bytes = keep.win_hit_bytes; s.win_cost_ns = keep.win_cost_ns;
++    }
+     if (target_runs.size() > 32) {
+         std::erase_if(target_runs, [this](const auto& entry) {
+             return frame_number - entry.second.last > 8;
+@@ -511,12 +567,131 @@
+     state.Apply();
+ 
+     std::array<bool, 16> enable_attributes{};
++    const bool fast = VertexCopyFast();
+ 
+     for (const auto& loader : vertex_attributes.attribute_loaders) {
+         if (loader.component_count == 0 || loader.byte_count == 0) {
+             continue;
+         }
+ 
++        const PAddr data_addr =
++            base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
++        const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
++        const u32 data_size = loader.byte_count * vertex_num;
++
++        // Where the attributes of this loader are read from: its own place in the chunk, or
++        // (PEEL_GL_VERTEX_COPY_FAST) an earlier copy of the same bytes
++        GLintptr attribute_base = buffer_offset;
++        bool copy_done = false;
++        if (fast) {
++            bool referenced = false;
++            for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
++                const u32 attribute_index = loader.GetComponent(comp);
++                if (attribute_index < 12 && vertex_attributes.GetNumElements(attribute_index) != 0) {
++                    referenced = true;
++                    break;
++                }
++            }
++            res_cache.FlushRegion(data_addr, data_size);
++            copy_done = true;
++            auto& st = vertex_copy_stats;
++            if (!referenced) {
++                // Nothing points into it: what is in the chunk there is never read
++                st.unreferenced++;
++                st.unreferenced_bytes += data_size;
++            } else if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
++                VertexCopyEntry* entry = nullptr;
++                if (st.paused_for != 0) {
++                    st.paused_for--;
++                } else if (data_size > VERTEX_COPY_MAX_BYTES) {
++                    st.too_big++;
++                } else if (data_size != 0 && (buffer_offset & 3) == 0) {
++                    entry = &vertex_copy[(data_addr * 2654435761u ^ data_size * 40503u) >> 7 & 63];
++                }
++                bool hit = false;
++                if (entry != nullptr) {
++                    st.lookups++;
++                    st.win_lookups++;
++                    const bool candidate = entry->epoch == vertex_buffer.Epoch() &&
++                                           entry->addr == data_addr && entry->size == data_size;
++                    const u64 t0 = candidate ? VertexCopyNow() : 0;
++                    hit = candidate && std::memcmp(entry->shadow.data(), src, data_size) == 0;
++                    if (candidate) {
++                        const u64 dt = VertexCopyNow() - t0;
++                        st.compare_ns += dt;
++                        st.win_cost_ns += dt;
++                    }
++                    if (hit) {
++                        st.win_hit_bytes += data_size;
++                        st.hits++;
++                        st.win_hits++;
++                        st.bytes_saved += data_size;
++                        attribute_base = entry->offset;
++                    }
++                }
++                if (!hit) {
++                    const u64 t0 = VertexCopyNow();
++                    std::memcpy(array_ptr, src, data_size);
++                    const u64 t1 = VertexCopyNow();
++                    st.bytes_copied += data_size;
++                    st.bytes_copied_ns += t1 - t0;
++                    st.win_copy_bytes += data_size;
++                    st.win_copy_ns += t1 - t0;
++                    if (entry != nullptr) {
++                        // The copy in the buffer is kept as it was made, in memory of our own
++                        const std::size_t kept = entry->shadow.size();
++                        if (vertex_copy_bytes - kept + data_size <= VERTEX_COPY_BUDGET) {
++                            vertex_copy_bytes = vertex_copy_bytes - kept + data_size;
++                            const u64 s0 = VertexCopyNow();
++                            entry->shadow.assign(src, src + data_size);
++                            const u64 dt = VertexCopyNow() - s0;
++                            st.shadow_ns += dt;
++                            st.win_cost_ns += dt;
++                            entry->addr = data_addr;
++                            entry->size = data_size;
++                            entry->offset = buffer_offset;
++                            entry->epoch = vertex_buffer.Epoch();
++                            st.stored++;
++                            st.bytes_shadowed += data_size;
++                        } else {
++                            vertex_copy_bytes -= kept;
++                            std::vector<u8>().swap(entry->shadow);
++                            entry->epoch = ~u64{0};
++                            st.over_budget++;
++                        }
++                    }
++                }
++                if (st.win_lookups >= VERTEX_COPY_WINDOW) {
++                    // A scene that seldom repeats itself is not worth the extra copy: left
++                    // alone for a while, then looked at again
++                    // What the copies not made would have cost (at the speed the copies that
++                    // were made ran at) against what finding them out cost (compares and the
++                    // shadow copies). Not worth it: left alone for a while, then looked at again.
++                    // (With too few copies made to know the speed: kept, it is tried again.)
++                    if (st.win_copy_bytes >= 32 * 1024 && st.win_copy_ns != 0) {
++                        const double ns_per_byte =
++                            static_cast<double>(st.win_copy_ns) / st.win_copy_bytes;
++                        const u64 saved = static_cast<u64>(ns_per_byte * st.win_hit_bytes);
++                        st.saved_ns_est += saved;
++                        if (saved < st.win_cost_ns + st.win_cost_ns / 4 && !VertexCopyNoPause()) {
++                            DropVertexCopies();
++                            st.paused_for = VERTEX_COPY_PAUSE;
++                            st.pauses++;
++                            st.net_pauses++;
++                        }
++                    } else if (st.win_hits * 5 < st.win_lookups && !VertexCopyNoPause()) {
++                        DropVertexCopies();
++                        st.paused_for = VERTEX_COPY_PAUSE;
++                        st.pauses++;
++                    }
++                    st.win_lookups = st.win_hits = 0;
++                    st.win_copy_bytes = st.win_copy_ns = st.win_hit_bytes = st.win_cost_ns = 0;
++                }
++            } else {
++                std::memset(array_ptr, 0, data_size);
++            }
++        }
++
+         u32 offset = 0;
+         for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+             u32 attribute_index = loader.GetComponent(comp);
+@@ -530,7 +705,7 @@
+                     GLenum type = MakeAttributeType(vertex_attributes.GetFormat(attribute_index));
+                     GLsizei stride = loader.byte_count;
+                     glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
+-                                          reinterpret_cast<GLvoid*>(buffer_offset + offset));
++                                          reinterpret_cast<GLvoid*>(attribute_base + offset));
+                     enable_attributes[input_reg] = true;
+ 
+                     offset += vertex_attributes.GetStride(attribute_index);
+@@ -543,20 +718,16 @@
+             }
+         }
+ 
+-        const PAddr data_addr =
+-            base_address + loader.data_offset + (vs_input_index_min * loader.byte_count);
+-
+-        const u32 vertex_num = vs_input_index_max - vs_input_index_min + 1;
+-        const u32 data_size = loader.byte_count * vertex_num;
+-
+-        res_cache.FlushRegion(data_addr, data_size);
+-        // Through GpuRead, as AnalyzeVertexArray reads the indices: for a page the game keeps
+-        // writing, from the copy that came with the command (the game may have written the
+-        // page again since the hand-over), else the memory itself, as before (no copy then)
+-        if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
+-            std::memcpy(array_ptr, src, data_size);
+-        } else {
+-            std::memset(array_ptr, 0, data_size);
++        if (!copy_done) {
++            res_cache.FlushRegion(data_addr, data_size);
++            // Through GpuRead, as AnalyzeVertexArray reads the indices: for a page the game keeps
++            // writing, from the copy that came with the command (the game may have written the
++            // page again since the hand-over), else the memory itself, as before (no copy then)
++            if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
++                std::memcpy(array_ptr, src, data_size);
++            } else {
++                std::memset(array_ptr, 0, data_size);
++            }
+         }
+ 
+         array_ptr += data_size;
+@@ -808,6 +979,7 @@
+ }
+ 
+ bool RasterizerOpenGL::Draw(bool accelerate, bool is_indexed) {
++    VideoCore::Timeline::DrawScope tl_draw_scope;
+     MICROPROFILE_SCOPE(OpenGL_Drawing);
+     const DebugScope scope(runtime, Common::Vec4f{}, "RasterizerOpenGL::Draw");
+ 
+diff -ruN a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-07 14:28:45.648055759 +0900
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-07 14:28:47.287628929 +0900
+@@ -145,6 +145,31 @@
+     void CheckIndexRead(PAddr addr, const u8* used, u32 size, bool wide,
+                         const VertexArrayInfo& info);
+     u32 frame_number{};
++    /// PEEL_GL_VERTEX_COPY_FAST: loaders whose vertex data is the same bytes as when it was last
++    /// copied into the vertex buffer (and whose copy there is still intact: same buffer epoch)
++    /// are pointed at that copy instead of being copied again; a loader no attribute reads from
++    /// (padding only) is not copied at all
++    struct VertexCopyEntry {
++        PAddr addr = 0;
++        u32 size = 0;
++        u64 epoch = ~u64{0};
++        GLintptr offset = 0;
++        std::vector<u8> shadow;
++    };
++    struct VertexCopyStats {
++        u64 lookups = 0, hits = 0, stored = 0, over_budget = 0, too_big = 0, net_pauses = 0;
++        u64 bytes_copied = 0, bytes_saved = 0, bytes_shadowed = 0;
++        u64 unreferenced = 0, unreferenced_bytes = 0, pauses = 0;
++        u64 win_lookups = 0, win_hits = 0, paused_for = 0;
++        /// Time (ns) of the copies into the buffer, of the shadow copies and of the compares, and
++        /// the same for the window under review
++        u64 bytes_copied_ns = 0, shadow_ns = 0, compare_ns = 0, saved_ns_est = 0;
++        u64 win_copy_bytes = 0, win_copy_ns = 0, win_hit_bytes = 0, win_cost_ns = 0;
++    };
++    std::array<VertexCopyEntry, 64> vertex_copy{};
++    std::size_t vertex_copy_bytes = 0;
++    VertexCopyStats vertex_copy_stats;
++    void DropVertexCopies();
+     /// The frames a color buffer (by address) was drawn to without a gap: from the first, to the last
+     struct TargetRun {
+         u32 first;
+diff -ruN a/src/video_core/renderer_opengl/gl_stream_buffer.cpp b/src/video_core/renderer_opengl/gl_stream_buffer.cpp
+--- a/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-07 14:28:45.717074552 +0900
++++ b/src/video_core/renderer_opengl/gl_stream_buffer.cpp	2026-12-07 14:28:47.296012873 +0900
+@@ -471,7 +471,9 @@
+             window_old_wraps++;
+         }
+         if (!ring_given_up) {
+-            return MapRing(size, alignment);
++            auto mapped = MapRing(size, alignment);
++            epoch += std::get<2>(mapped) ? 1 : 0;
++            return mapped;
+         }
+     }
+ 
+@@ -507,6 +509,7 @@
+             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count());
+     }
+ 
++    epoch += invalidate ? 1 : 0;
+     return std::make_tuple(mapped_ptr + buffer_pos - mapped_offset, buffer_pos, invalidate);
+ }
+ 
+diff -ruN a/src/video_core/renderer_opengl/gl_stream_buffer.h b/src/video_core/renderer_opengl/gl_stream_buffer.h
+--- a/src/video_core/renderer_opengl/gl_stream_buffer.h	2026-12-07 14:28:45.648520096 +0900
++++ b/src/video_core/renderer_opengl/gl_stream_buffer.h	2026-12-07 14:28:47.291968514 +0900
+@@ -34,6 +34,13 @@
+ 
+     void Unmap(GLsizeiptr size);
+ 
++    /// Counts the Map calls that told "invalidated" (a re-map or a change of segment). Data
++    /// written to the buffer stays where it is, and may be read by later draws, for as long as
++    /// this number has not changed (PEEL_GL_VERTEX_COPY_FAST)
++    u64 Epoch() const {
++        return epoch;
++    }
++
+     /// Once a VBlank, where its image has been composed (the render thread) or drawn for the
+     /// frontend's swap (no render thread): notes the end of a frame of GPU work for
+     /// PEEL_GL_STREAM_RING (a fence that costs no extra submission, the work is flushed there
+@@ -74,6 +81,7 @@
+     bool persistent = false;
+     bool ring = false;
+ 
++    u64 epoch = 0;
+     GLintptr buffer_pos = 0;
+     GLsizeiptr buffer_size = 0;
+     GLintptr mapped_offset = 0;
+diff -ruN a/src/video_core/renderer_opengl/renderer_opengl.cpp b/src/video_core/renderer_opengl/renderer_opengl.cpp
+--- a/src/video_core/renderer_opengl/renderer_opengl.cpp	2026-12-07 14:28:45.716337245 +0900
++++ b/src/video_core/renderer_opengl/renderer_opengl.cpp	2026-12-07 14:28:47.293649509 +0900
+@@ -18,6 +18,7 @@
+ #include "video_core/renderer_opengl/gl_state.h"
+ #include "video_core/renderer_opengl/gl_texture_mailbox.h"
+ #include "video_core/renderer_opengl/post_processing_opengl.h"
++#include "video_core/gl_timeline.h"
+ #include "video_core/renderer_opengl/renderer_opengl.h"
+ #include "video_core/renderer_opengl/gl_stream_buffer.h"
+ #include "video_core/shader/generator/glsl_shader_gen.h"
+@@ -252,12 +253,19 @@
+     // (All of it is drawn anew: said so, the host GPU need not fetch what the image held)
+     glClear(GL_COLOR_BUFFER_BIT);
+     DrawScreens(layout, false);
++    const s64 tl_sync_start = VideoCore::Timeline::Enabled() ? VideoCore::Timeline::Now() : 0;
+     const GLsync fence = glFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+     glFlush();
++    if (tl_sync_start != 0) {
++        VideoCore::Timeline::ComposeSync(VideoCore::Timeline::Now() - tl_sync_start);
++    }
+     state.draw.draw_framebuffer = 0;
+     {
+         std::scoped_lock lock{thread_frame_mutex};
+         frame.fence = fence;
++        frame.tl_ready_at = VideoCore::Timeline::GlDelayUs() > 0
++                                ? VideoCore::Timeline::Now() + VideoCore::Timeline::GlDelayUs() * 1000
++                                : 0;
+         frame.serial = ++compose_serial;
+         thread_frame_ready = index;
+     }
+@@ -273,6 +281,8 @@
+     if (!VideoCore::GlRenderThread::Active()) {
+         return;
+     }
++    VideoCore::Timeline::PcScope tl_scope;
++    static int tl_left_run = 0; // images left in a row (test knob LATE_MAX; 1 = the rule as shipped)
+     // The emulation thread, with the frontend's context: nothing of the renderer's own is
+     // used here but the image, and no state is kept track of (OpenGLState is the worker's)
+     {
+@@ -290,15 +300,25 @@
+                 return asked && asked[0] == '1';
+             }();
+             const GLsync fence = thread_frames[thread_frame_ready].fence;
+-            const bool leave = late_present && fence && thread_frame_shown >= 0 &&
+-                               !thread_frame_left_last &&
+-                               glClientWaitSync(fence, 0, 0) == GL_TIMEOUT_EXPIRED;
++            const s64 tl_ready_at = thread_frames[thread_frame_ready].tl_ready_at;
++            const bool want_leave = late_present && fence && thread_frame_shown >= 0 &&
++                                    tl_left_run < VideoCore::Timeline::LateMax() &&
++                                    !VideoCore::Timeline::BNone();
++            // (A poll for the timeline only; without it the poll is made only where it decides)
++            const bool unfinished = (tl_ready_at != 0 && VideoCore::Timeline::Now() < tl_ready_at) ||
++                                    (fence && (want_leave || tl_scope.on) && tl_ready_at == 0 &&
++                                     glClientWaitSync(fence, 0, 0) == GL_TIMEOUT_EXPIRED);
++            const bool leave = want_leave && unfinished;
++            tl_scope.flags |= (unfinished ? 2u : 0u) | (leave ? 1u : 0u);
+             thread_frame_left_last = leave;
++            tl_left_run = leave ? tl_left_run + 1 : 0;
+             if (!leave) {
+                 thread_frame_shown = std::exchange(thread_frame_ready, -1);
+             }
+         } else {
+             thread_frame_left_last = false;
++            tl_left_run = 0;
++            tl_scope.flags |= 4u;
+         }
+     }
+     // PEEL_GL_SKIP_UNCHANGED_PRESENT: the image to show is the one the frontend was handed
+@@ -325,9 +345,16 @@
+     render_window.SetupFramebuffer();
+     if (thread_frame_shown >= 0) {
+         const ThreadFrame& frame = thread_frames[thread_frame_shown];
+-        if (frame.fence) {
++        if (frame.fence && !VideoCore::Timeline::BNone()) {
+             // Copying from an image the host GPU is still drawing would wait all the same
++            const s64 tl_wait_start = tl_scope.on || frame.tl_ready_at != 0 ? VideoCore::Timeline::Now() : 0;
++            while (frame.tl_ready_at != 0 && VideoCore::Timeline::Now() < frame.tl_ready_at) {
++                std::this_thread::sleep_for(std::chrono::microseconds{50}); // test GL tail
++            }
+             glClientWaitSync(frame.fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1'000'000'000);
++            if (tl_wait_start != 0) {
++                tl_scope.fence_wait = VideoCore::Timeline::Now() - tl_wait_start;
++            }
+         }
+         if (!present_read_framebuffer) {
+             glGenFramebuffers(1, &present_read_framebuffer);
+diff -ruN a/src/video_core/renderer_opengl/renderer_opengl.h b/src/video_core/renderer_opengl/renderer_opengl.h
+--- a/src/video_core/renderer_opengl/renderer_opengl.h	2026-12-07 14:28:45.717184708 +0900
++++ b/src/video_core/renderer_opengl/renderer_opengl.h	2026-12-07 14:28:47.296123299 +0900
+@@ -145,6 +145,8 @@
+         u32 height{};
+         /// PEEL_GL_SKIP_UNCHANGED_PRESENT: counts the times an image was composed into it
+         u64 serial{};
++        /// PEEL_TIMELINE_TEST_GL_DELAY_US: the image counts as unfinished until then (steady ns)
++        s64 tl_ready_at{};
+     };
+     std::array<ThreadFrame, 3> thread_frames;
+     std::mutex thread_frame_mutex;

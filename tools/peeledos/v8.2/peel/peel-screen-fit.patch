@@ -1,0 +1,144 @@
+--- a/peel/peel.c
++++ b/peel/peel.c
+@@ -7,11 +7,12 @@
+ // 속도: 페이지 플립(수직동기)으로 맞춘다. 화면 올리기는 작은 스레드가 맡아, 주사 때마다 "가장 새로 완성된 그림"을 올린다.
+ //       게임이 60Hz 보다 밀리면 에뮬레이션은 기다리지 않고 계속 돌고(게임 속도와 소리 유지), 화면은 올릴 수 있는 만큼만 올린다.
+ // 입력: evdev (패드는 잡지(grab) 않는다), 아래 패널 터치 -> 3DS 터치.
+-// 단축키 (BananaFront 와 같음): F+START 종료, F+X 또는 F 만 짧게 = 메뉴, F+R2 빨리 감기, F+SELECT 화면 저장, F+Y FPS 표시.
++// 단축키 (BananaFront 와 같음): F+START 종료, F+X 또는 F 만 짧게 = 메뉴, F+R2 빨리 감기, F+SELECT 화면 저장, F+Y FPS 표시, F+L3(왼쪽 스틱 누르기) 화면 맞춤 바꾸기.
+ // 소리: ALSA "default" 48 kHz. 버퍼 채움에 맞춰 재생 속도를 ±1% 조절하고, 게임이 느려 소리가 모자라면 끊는 대신 조금 늘여 붙인다.
+-// 명령: 표준 입력으로 QUIT MENU_TOGGLE FAST_FORWARD SCREENSHOT FPS_TOGGLE (한 줄에 하나). SIGTERM = 세이브 쓰고 종료, SIGUSR1 = 종료, SIGUSR2 = 화면 저장.
++// 명령: 표준 입력으로 QUIT MENU_TOGGLE FAST_FORWARD SCREENSHOT FPS_TOGGLE SCREEN_FIT_TOGGLE (한 줄에 하나). SIGTERM = 세이브 쓰고 종료, SIGUSR1 = 종료, SIGUSR2 = 화면 저장.
+ // 환경변수: PEEL_SAVE PEEL_SYSTEM PEEL_OPTS PEEL_LOG PEEL_STATS PEEL_SHOTS PEEL_NODROP PEEL_NOAUDIO PEEL_AUDIO_MS
+ //           PEEL_LOGLEVEL(코어 로그: 0 DEBUG 1 INFO 2 WARN(기본) 3 ERROR) BANANA_TOP(위 패널 커넥터, 기본 DSI-2) BANANA_TOUCH
++//           PEEL_SCREEN_FIT(위 화면: aspect = 비율 유지(기본), stretch = 늘리기, crop = 좌우 10% 잘라내기, half = 절충)
+ #define _GNU_SOURCE
+ #include <dirent.h>
+ #include <dlfcn.h>
+@@ -119,6 +120,10 @@
+ static double ready_t0;                         // b_ready 의 프레임이 입력을 읽은 때
+ static long shown, dropped;
+ static int modeset_done, need_rects = 1;
++// Screen fit (top screen only; the bottom screen is 4:3 already). fit_mode = requested, fit_shown = on the planes now, fit_pick = last choice (cycling goes on from it even if the display refused it). Protected by mx
++enum { FIT_ASPECT, FIT_STRETCH, FIT_CROP, FIT_HALF, FIT_N };
++static const char *const fit_name[FIT_N] = {"aspect", "stretch", "crop", "half"};
++static int fit_mode, fit_shown, fit_pick;
+ static double period = 1.0 / 60, flip_ts;       // 주사 주기, 마지막 플립 시각
+ static FILE *trf;                               // 시험용 (PEEL_TRACE): 프레임·플립마다 한 줄
+ static int trace_images;
+@@ -310,14 +315,31 @@
+     if (s == 0) { *x = 0; *y = 0; *w = FW; *h = (int)(240 * k); }
+     else { *x = (int)(40 * k); *y = (int)(240 * k); *w = (int)(320 * k); *h = FH - (int)(240 * k); }
+ }
+-// 패널 안에서 그 화면이 놓일 곳 (비율 유지, 가운데)
++// Frame pixels cut from EACH side of the top screen: crop 10% (400x240 -> central 320x240), half-way 3%. Always even.
++static int top_cut(int fit) { return (fit == FIT_CROP ? FW / 10 : fit == FIT_HALF ? FW * 3 / 100 : 0) & ~1; }
++// 패널 안에서 그 화면이 놓일 곳 (기본: 비율 유지, 가운데). 위 화면만: stretch/crop = 패널 가득, half = 1024x690 가운데
+ static void panel_rect(int s, int *x, int *y, int *w, int *h) {
++    if (s == 0 && fit_mode != FIT_ASPECT) {
++        *x = 0; *w = PW; *h = fit_mode == FIT_HALF ? (PW * 690 / 1024) & ~1 : PH;
++        if (*h > PH) *h = PH;
++        *y = (PH - *h) / 2;
++        return;
++    }
+     int sx, sy, sw, sh; screen_rect(s, &sx, &sy, &sw, &sh);
+     *w = PW; *h = PW * sh / sw;
+     if (*h > PH) { *h = PH; *w = PH * sw / sh; }
+     *w &= ~1; *h &= ~1;
+     *x = (PW - *w) / 2; *y = (PH - *h) / 2;
+ }
++// The new rectangles go out with the next presented frame (plane update only, no modeset).
++static void screen_fit_set(int fit) {
++    if (fit < 0 || fit >= FIT_N) return;
++    pthread_mutex_lock(&mx);
++    fit_pick = fit;
++    if (fit_mode != fit) { fit_mode = fit; need_rects = 1; say("screen fit: %s", fit_name[fit]); }
++    pthread_mutex_unlock(&mx);
++}
++static void screen_fit_next(void) { screen_fit_set((fit_pick + 1) % FIT_N); }
+ 
+ static void trace_scanout(const struct buf *b, long frame) {
+     int x, y, width, height;
+@@ -374,6 +396,7 @@
+         if (need_rects) {
+             int sx, sy, sw, sh, dx, dy, dw, dh;
+             screen_rect(s, &sx, &sy, &sw, &sh); panel_rect(s, &dx, &dy, &dw, &dh);
++            if (s == 0) { int cut = top_cut(fit_mode); sx += cut; sw -= 2 * cut; }
+             // 코어는 아래가 원점(GL)으로 그리므로 버퍼 안에서는 위아래가 뒤집혀 있다: 자를 곳을 뒤집어 잡고, 플레인이 다시 뒤집는다
+             int my = FH - (sy + sh);
+             drmModeAtomicAddProperty(r, c->plane, c->p_crtc, c->crtc);
+@@ -389,8 +412,14 @@
+     int e = drmModeAtomicCommit(drm_fd, r, flags, NULL);
+     commit_cost += now() - t;
+     drmModeAtomicFree(r);
++    if (e && e != -EBUSY && need_rects && fit_mode != FIT_ASPECT) {   // refused rectangles: go back to keep-aspect
++        say("screen fit: %s commit failed (%s), back to aspect", fit_name[fit_mode], strerror(-e));
++        fit_mode = FIT_ASPECT;
++        return present(b);
++    }
+     if (e) return e;
+     if (modeset_done) { pending = 2; b_queued = b; } else b_front = b;
++    if (need_rects) fit_shown = fit_mode;
+     modeset_done = 1; need_rects = 0;
+     return 0;
+ }
+@@ -643,6 +672,7 @@
+                         case BTN_NORTH: menu_req = 1; break;
+                         case BTN_TR2: ff_on = !ff_on; say("빨리 감기 %s", ff_on ? "켬" : "끔"); break;
+                         case BTN_WEST: fps_on = !fps_on; break;
++                        case BTN_THUMBL: set_bit(14, 0); screen_fit_next(); break;   // 14 = L3 (core: swap screens), never leak it
+                         }
+                     }
+                 } else if (ev[i].type == EV_ABS) {
+@@ -906,7 +936,7 @@
+ // ---------------------------------------------------------------- FPS 표시 (F+Y): 위 화면 왼쪽 위에 숫자. 셰이더 없이 가위(scissor) + 지우기로 그린다
+ static void fps_draw(int v) {
+     static const uint16_t dg[10] = {075557, 022222, 071747, 071717, 055711, 074717, 074757, 071111, 075757, 075717};   // 3x5, 위 줄부터 3비트씩
+-    int k = FW / 200 > 2 ? FW / 200 : 2, x0 = 2 * k, yt = 2 * k;       // 점 하나의 크기, 왼쪽 위
++    int k = FW / 200 > 2 ? FW / 200 : 2, x0 = top_cut(fit_mode) + 2 * k, yt = 2 * k;       // 점 하나의 크기, 왼쪽 위 (잘려 나가는 부분은 피한다)
+     v = v > 99 ? 99 : v < 0 ? 0 : v;
+     glBindFramebuffer(0x8D40, bufs[cur].fbo); glEnable(0x0C11);
+     glScissor(x0 - k, FH - (yt + 6 * k), 9 * k, 7 * k); glClearColor(0, 0, 0, 1); glClear(0x4000);
+@@ -1020,6 +1050,8 @@
+     int k = FW / 400 > 0 ? FW / 400 : 1;
+     int tx, ty, tw, th, bx, by, bw, bh; screen_rect(0, &tx, &ty, &tw, &th); screen_rect(1, &bx, &by, &bw, &bh);
+     int rh = bh / 5, ry0 = by + rh / 2;                      // 아래 화면: 줄 4개
++    pthread_mutex_lock(&mx); int cut = top_cut(fit_shown); pthread_mutex_unlock(&mx);   // fit cannot change on screen while the menu is up
++    int hm = cut + 4 * k > 20 * k ? cut + 4 * k : 20 * k;    // side margin of the help box
+     menu_req = 0;
+     say("메뉴 열림");
+     while (!done && !quit_req) {
+@@ -1027,7 +1059,7 @@
+             for (int y = 0; y < FH; y++) { uint32_t *r = m_px + (size_t)y * m_pitch; const unsigned char *b = bg ? bg + (size_t)y * FW * 4 : NULL;
+                 for (int x = 0; x < FW; x++) r[x] = b ? (b[x * 4] / 4) << 16 | (b[x * 4 + 1] / 4) << 8 | (b[x * 4 + 2] / 4) : 0; }
+             m_rect(tx + tw / 2 - 70 * k, ty + th / 2 - 62 * k, 140 * k, 94 * k, 0x181818);
+-            m_rect(tx + 20 * k, ty + th - 70 * k, tw - 40 * k, 66 * k, 0x181818);
++            m_rect(tx + hm, ty + th - 70 * k, tw - 2 * hm, 66 * k, 0x181818);
+             m_ctext(tx + tw / 2, ty + th / 2 - 52 * k, 3 * k, 0xFFD21C, "Peel");
+             m_ctext(tx + tw / 2, ty + th / 2 - 2 * k, 2 * k, 0xFFFFFF, korean ? "일시정지" : "Paused");
+             m_ctext(tx + tw / 2, ty + th - 62 * k, k, 0xC0C0C0, korean ? "F+START 끝내기   F+SELECT 화면 저장" : "F+START Quit   F+SELECT Screenshot");
+@@ -1107,6 +1139,7 @@
+         } else if (!strcmp(buf, "SHOT")) { shot_req = 1; ctl_shot = 1; }
+         else if (sscanf(buf, "FF %d", &h) == 1) { ff_on = h; say("ctl %ld FF %d", frame_no, h); }
+         else if (!strcmp(buf, "QUIT")) quit_req = 1;
++        else if (sscanf(buf, "FIT %d", &h) == 1) { screen_fit_set(h); say("ctl %ld FIT %d", frame_no, h); }
+         else if (sscanf(buf, "AA %d", &h) == 1) { auto_a_from = h > 0 ? (int)frame_no : -1; auto_a_per = h; say("ctl %ld AA %d", frame_no, h); }
+         n -= (int)(nl + 1 - buf); memmove(buf, nl + 1, n + 1);
+     }
+@@ -1129,6 +1162,7 @@
+         else if (!strcmp(c, "FAST_FORWARD")) ff_on = !ff_on;
+         else if (!strcmp(c, "SCREENSHOT")) shot_req = 1;
+         else if (!strcmp(c, "FPS_TOGGLE")) fps_on = !fps_on;
++        else if (!strcmp(c, "SCREEN_FIT_TOGGLE")) screen_fit_next();
+         else if (!strncmp(c, "SAVE_STATE", 10) || !strncmp(c, "LOAD_STATE", 10)) { printf("%s UNSUPPORTED\n", c); fflush(stdout); }
+         else if (*c) say("모르는 명령: %s", c);
+         n -= (int)(nl + 1 - buf); memmove(buf, nl + 1, n + 1);
+@@ -1197,6 +1231,8 @@
+     { const char *tp = getenv("PEEL_TRACE"); if (tp && (trf = fopen(tp, "w"))) setvbuf(trf, NULL, _IOFBF, 1 << 16); }
+     trace_images = trf ? atoi(envs("PEEL_CONTENT_TRACE", "0")) : 0;
+     want_top_fg = !strcmp(envs("PEEL_TOP_FRAMEGEN", "0"), "1");
++    for (int i = 1; i < FIT_N; i++) if (!strcmp(envs("PEEL_SCREEN_FIT", "aspect"), fit_name[i])) fit_mode = fit_pick = i;
++    if (fit_mode) say("screen fit: %s", fit_name[fit_mode]);
+     bufs_make(av.geometry.base_width, av.geometry.base_height);
+     if (present(0)) die("화면을 못 켬 (플레인 확대/뒤집기가 안 되는 기기?): %s", strerror(errno));
+     audio_open(av.timing.sample_rate);

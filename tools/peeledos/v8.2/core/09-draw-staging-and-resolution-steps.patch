@@ -1,0 +1,1066 @@
+--- a/src/citra_libretro/core_settings.cpp
++++ b/src/citra_libretro/core_settings.cpp
+@@ -420,75 +420,12 @@
+         nullptr,
+         config::category::graphics,
+         {
++            { "0.75", "0.75x (300x180, 3D only)" },
+             { "1", "1x (Native 400x240)" },
+             { "1.25", "1.25x (500x300)" },
+             { "1.5", "1.5x (600x360)" },
+             { "1.75", "1.75x (700x420)" },
+             { "2", "2x (800x480)" },
+-            { "2.25", "2.25x (900x540)" },
+-            { "2.5", "2.5x (1000x600)" },
+-            { "2.75", "2.75x (1100x660)" },
+-            { "3", "3x (1200x720)" },
+-            { "3.25", "3.25x (1300x780)" },
+-            { "3.5", "3.5x (1400x840)" },
+-            { "3.75", "3.75x (1500x900)" },
+-            { "4", "4x (1600x960)" },
+-            { "4.25", "4.25x (1700x1020)" },
+-            { "4.5", "4.5x (1800x1080)" },
+-            { "4.75", "4.75x (1900x1140)" },
+-            { "5", "5x (2000x1200)" },
+-            { "5.25", "5.25x (2100x1260)" },
+-            { "5.5", "5.5x (2200x1320)" },
+-            { "5.75", "5.75x (2300x1380)" },
+-            { "6", "6x (2400x1440)" },
+-            { "6.25", "6.25x (2500x1500)" },
+-            { "6.5", "6.5x (2600x1560)" },
+-            { "6.75", "6.75x (2700x1620)" },
+-            { "7", "7x (2800x1680)" },
+-            { "7.25", "7.25x (2900x1740)" },
+-            { "7.5", "7.5x (3000x1800)" },
+-            { "7.75", "7.75x (3100x1860)" },
+-            { "8", "8x (3200x1920)" },
+-            { "8.25", "8.25x (3300x1980)" },
+-            { "8.5", "8.5x (3400x2040)" },
+-            { "8.75", "8.75x (3500x2100)" },
+-            { "9", "9x (3600x2160)" },
+-            { "9.25", "9.25x (3700x2220)" },
+-            { "9.5", "9.5x (3800x2280)" },
+-            { "9.75", "9.75x (3900x2340)" },
+-            { "10", "10x (4000x2400)" },
+-            { "10.25", "10.25x (4100x2460)" },
+-            { "10.5", "10.5x (4200x2520)" },
+-            { "10.75", "10.75x (4300x2580)" },
+-            { "11", "11x (4400x2640)" },
+-            { "11.25", "11.25x (4500x2700)" },
+-            { "11.5", "11.5x (4600x2760)" },
+-            { "11.75", "11.75x (4700x2820)" },
+-            { "12", "12x (4800x2880)" },
+-            { "12.25", "12.25x (4900x2940)" },
+-            { "12.5", "12.5x (5000x3000)" },
+-            { "12.75", "12.75x (5100x3060)" },
+-            { "13", "13x (5200x3120)" },
+-            { "13.25", "13.25x (5300x3180)" },
+-            { "13.5", "13.5x (5400x3240)" },
+-            { "13.75", "13.75x (5500x3300)" },
+-            { "14", "14x (5600x3360)" },
+-            { "14.25", "14.25x (5700x3420)" },
+-            { "14.5", "14.5x (5800x3480)" },
+-            { "14.75", "14.75x (5900x3540)" },
+-            { "15", "15x (6000x3600)" },
+-            { "15.25", "15.25x (6100x3660)" },
+-            { "15.5", "15.5x (6200x3720)" },
+-            { "15.75", "15.75x (6300x3780)" },
+-            { "16", "16x (6400x3840)" },
+-            { "16.25", "16.25x (6500x3900)" },
+-            { "16.5", "16.5x (6600x3960)" },
+-            { "16.75", "16.75x (6700x4020)" },
+-            { "17", "17x (6800x4080)" },
+-            { "17.25", "17.25x (6900x4140)" },
+-            { "17.5", "17.5x (7000x4200)" },
+-            { "17.75", "17.75x (7100x4260)" },
+-            { "18", "18x (7200x4320)" },
+             { nullptr, nullptr }
+         },
+         "1"
+@@ -1091,7 +1028,12 @@
+         config::enabled;
+ 
+     auto resolution = LibRetro::FetchVariable(config::graphics::resolution_factor, "1");
+-    Settings::values.resolution_factor = std::stof(resolution);
++    // This device goes up to 2x. Below 1x there is one step, 0.75x.
++    float resolution_factor = std::min(std::stof(resolution), 2.0f);
++    if (resolution_factor > 0.f && resolution_factor < 1.f) {
++        resolution_factor = 0.75f;
++    }
++    Settings::values.resolution_factor = resolution_factor;
+     const auto upscale = LibRetro::FetchVariable(config::graphics::screen_upscaling, "off");
+     Settings::values.screen_upscaling =
+         upscale == "sgsr1" ? Settings::ScreenUpscaling::SGSR1 :
+--- a/src/citra_libretro/emu_window/libretro_window.cpp
++++ b/src/citra_libretro/emu_window/libretro_window.cpp
+@@ -295,6 +295,10 @@
+     bool emulated_pointer = true;
+ 
+     float scaling = Settings::values.resolution_factor.GetValue();
++    // 0.75x only draws the 3D scenes smaller: the output stays that of 1x
++    if (scaling > 0.f && scaling < 1.f) {
++        scaling = 1.f;
++    }
+     const auto output = LibRetro::FetchVariable("citra_output_resolution_factor", "auto");
+     const auto upscale = Settings::values.screen_upscaling.GetValue();
+     if (output == "2" || upscale == Settings::ScreenUpscaling::SGSR1 ||
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
+@@ -76,6 +76,10 @@
+       sample_count{renderer.GetSampleCount()}, filter{Settings::values.texture_filter.GetValue()},
+       dump_textures{Settings::values.dump_textures.GetValue()},
+       use_custom_textures{Settings::values.custom_textures.GetValue()} {
++    reduced_scale_asked = AskedReducedScale();
++    if (reduced_scale_asked) {
++        LOG_INFO(HW_GPU, "Internal resolution 0.75x: 3D render targets are drawn reduced");
++    }
+     using TextureConfig = Pica::TexturingRegs::TextureConfig;
+ 
+     // Create null handles for all cached resources
+@@ -202,7 +206,14 @@
+     const bool use_custom_texture_changed =
+         Settings::values.custom_textures.GetValue() != use_custom_textures;
+ 
+-    if (resolution_scale_changed || use_custom_texture_changed || sample_count_changed) {
++    // (0.75x and 1x have the same cache factor, so the switch is looked at on its own)
++    const bool reduced = AskedReducedScale();
++    const bool reduced_changed = reduced != reduced_scale_asked;
++
++    if (resolution_scale_changed || use_custom_texture_changed || sample_count_changed ||
++        reduced_changed) {
++        reduced_scale_asked = reduced;
++        reduced_targets.clear();
+         resolution_scale_factor = scale_factor;
+         sample_count = renderer.GetSampleCount();
+         use_custom_textures = Settings::values.custom_textures.GetValue();
+@@ -353,7 +364,8 @@
+     dst_params.res_scale = src_info.res_scale;
+     dst_params.UpdateParams();
+ 
+-    auto [dst_surface_id, dst_rect] = GetSurfaceSubRect(dst_params, ScaleMatch::Upscale, false);
++    auto [dst_surface_id, dst_rect] = GetSurfaceSubRect(
++        dst_params, dst_params.reduced_scale ? ScaleMatch::Exact : ScaleMatch::Upscale, false);
+     if (!dst_surface_id) {
+         return false;
+     }
+@@ -375,6 +387,7 @@
+                     surface.res_scale == first.res_scale &&
+                     surface.half_scale_x == first.half_scale_x &&
+                     surface.half_scale_y == first.half_scale_y &&
++                    surface.reduced_scale == first.reduced_scale &&
+                     surface.sample_count == first.sample_count &&
+                     (first.addr - surface.addr) % row_bytes != 0 &&
+                     surface.CanSubRect(dst_params)) {
+@@ -419,7 +432,8 @@
+         return false;
+     }
+ 
+-    if (src_surface.Scaling() == dst_surface.Scaling() && !HasSameSize(src_rect, dst_rect)) {
++    if (src_surface.reduced_scale != dst_surface.reduced_scale ||
++        (src_surface.Scaling() == dst_surface.Scaling() && !HasSameSize(src_rect, dst_rect))) {
+         const TextureBlit texture_blit = {
+             .src_level = src_surface.LevelOf(src_params.addr),
+             .dst_level = dst_surface.LevelOf(dst_params.addr),
+@@ -507,8 +521,12 @@
+                              input.sample_count == 1;
+     dst_params.res_scale = native_copy ? Common::ResolutionScale{} : input.res_scale;
+     dst_params.sample_count = input.sample_count;
++    // The picture shown (a linear destination) keeps the reduced size, for the composite to
++    // filter up. A tiled one, which the game samples again, is guest size as at 1x.
++    dst_params.reduced_scale = !native_copy && !dst_params.is_tiled && input.reduced_scale;
+ 
+-    const auto match = native_copy ? ScaleMatch::Exact : ScaleMatch::Upscale;
++    const auto match =
++        native_copy || dst_params.reduced_scale ? ScaleMatch::Exact : ScaleMatch::Upscale;
+     const auto [dst_surface_id, dst_rect] = GetSurfaceSubRect(dst_params, match, false);
+     if (!dst_surface_id) {
+         return false;
+@@ -694,7 +712,9 @@
+     // Between surfaces of one scale that is a copy, unless the guest pixels lie where they come
+     // to a host pixel more in one of the two than in the other (see HasSameSize)
+     if (src_scale == dst_scale && src_surface.half_scale_x == dst_surface.half_scale_x &&
+-        src_surface.half_scale_y == dst_surface.half_scale_y && HasSameSize(src_rect, dst_rect)) {
++        src_surface.half_scale_y == dst_surface.half_scale_y &&
++        src_surface.reduced_scale == dst_surface.reduced_scale &&
++        HasSameSize(src_rect, dst_rect)) {
+         const TextureCopy copy = {
+             .src_level = src_surface.LevelOf(copy_addr),
+             .dst_level = dst_surface.LevelOf(copy_addr),
+@@ -763,6 +783,7 @@
+             new_params.res_scale = params.res_scale;
+             new_params.half_scale_x = params.half_scale_x;
+             new_params.half_scale_y = params.half_scale_y;
++            new_params.reduced_scale = params.reduced_scale;
+             new_params.sample_count = params.sample_count;
+ 
+             surface_id = CreateSurface(new_params, create_initial_flags);
+@@ -978,6 +999,20 @@
+             continue;
+         }
+         cube.ticks[i] = surface.modification_tick;
++        if (surface.reduced_scale) {
++            for (u32 level = 0; level < config.levels; level++) {
++                const TextureBlit blit = {
++                    .src_level = level,
++                    .dst_level = level,
++                    .src_layer = 0,
++                    .dst_layer = i,
++                    .src_rect = surface.GetScaledRect(level),
++                    .dst_rect = cube_surface.GetScaledRect(level),
++                };
++                runtime.BlitTextures(surface, cube_surface, blit);
++            }
++            continue;
++        }
+         boost::container::small_vector<TextureCopy, 8> upload_copies;
+         for (u32 level = 0; level < config.levels; level++) {
+             const u32 width_lod = surface.GetScaledWidth() >> level;
+@@ -1111,6 +1146,10 @@
+     } else {
+         ApplyDownscaledTargetScale(color_params, depth_params, using_depth_fb);
+     }
++    if (reduced_scale_asked) {
++        ApplyReducedTargetScale(color_params, depth_params, using_color_fb, using_depth_fb,
++                                shadow_rendering);
++    }
+ 
+     auto color_vp_interval = color_params.GetSubRectInterval(viewport_clamped);
+     auto depth_vp_interval = depth_params.GetSubRectInterval(viewport_clamped);
+@@ -1339,6 +1378,56 @@
+ }
+ 
+ template <class T>
++bool RasterizerCache<T>::AskedReducedScale() const {
++    const float factor = Settings::values.resolution_factor.GetValue();
++    return factor > 0.f && factor < 1.f && runtime.SupportsReducedTargets();
++}
++
++template <class T>
++void RasterizerCache<T>::ApplyReducedTargetScale(SurfaceParams& color_params,
++                                                 SurfaceParams& depth_params, bool using_color_fb,
++                                                 bool using_depth_fb, bool shadow_rendering) {
++    // Only 3D scenes are drawn smaller. 2D pictures, the interface and textures keep the
++    // console's size, where a smaller image would be seen at once and save next to nothing.
++    if (sample_count != 1 || shadow_rendering) {
++        return;
++    }
++    const auto find = [this](const SurfaceParams& params) {
++        return std::ranges::any_of(reduced_targets, [&](const ReducedTarget& target) {
++            return target.addr == params.addr && target.width == params.width &&
++                   target.height == params.height && target.pixel_format == params.pixel_format;
++        });
++    };
++    if (using_color_fb && using_depth_fb) {
++        for (const SurfaceParams* params : {&color_params, &depth_params}) {
++            if (find(*params)) {
++                continue;
++            }
++            static constexpr std::size_t MAX_REDUCED_TARGETS = 16;
++            if (reduced_targets.size() == MAX_REDUCED_TARGETS) {
++                reduced_targets.erase(reduced_targets.begin());
++            }
++            reduced_targets.push_back(
++                {params->addr, params->width, params->height, params->pixel_format});
++            // Which surface a buffer is looked up as goes by this
++            last_target.valid = false;
++            surface_set_epoch++;
++            static u32 logged = 0;
++            if (++logged <= 32) {
++                const SurfaceScale scale{params->res_scale, params->half_scale_x,
++                                         params->half_scale_y, true};
++                LOG_INFO(HW_GPU, "0.75x target {:08X}: {}x{} drawn as {}x{}", params->addr,
++                         params->width, params->height, scale.X(params->width),
++                         scale.Y(params->height));
++            }
++        }
++    }
++    // What is not drawn to this time takes after what is, colour first
++    const bool reduced = using_color_fb ? find(color_params) : using_depth_fb && find(depth_params);
++    color_params.reduced_scale = depth_params.reduced_scale = reduced;
++}
++
++template <class T>
+ typename RasterizerCache<T>::SurfaceRect_Tuple RasterizerCache<T>::GetTexCopySurface(
+     const SurfaceParams& params) {
+     Common::Rectangle<u32> rect{};
+@@ -1423,11 +1512,14 @@
+     ForEachSurfaceInRegion(params.addr, params.size, [&](SurfaceId surface_id, Surface& surface) {
+         // A surface with half the scale along an axis only stands in for a request that asks
+         // for that as well.
+-        const bool half_scale_matched = match_scale_type == ScaleMatch::Exact
+-                                            ? (params.half_scale_x == surface.half_scale_x &&
+-                                               params.half_scale_y == surface.half_scale_y)
+-                                            : ((params.half_scale_x || !surface.half_scale_x) &&
+-                                               (params.half_scale_y || !surface.half_scale_y));
++        const bool half_scale_matched =
++            match_scale_type == ScaleMatch::Exact
++                ? (params.half_scale_x == surface.half_scale_x &&
++                   params.half_scale_y == surface.half_scale_y &&
++                   params.reduced_scale == surface.reduced_scale)
++                : ((params.half_scale_x || !surface.half_scale_x) &&
++                   (params.half_scale_y || !surface.half_scale_y) &&
++                   (params.reduced_scale || !surface.reduced_scale));
+         const bool res_scale_matched =
+             half_scale_matched &&
+             (match_scale_type == ScaleMatch::Exact ? (params.res_scale == surface.res_scale)
+@@ -1643,13 +1735,19 @@
+ 
+         // Try to find surface in cache with different format
+         // that can can be reinterpreted to the requested format.
+-        if (ValidateByReinterpretation(surface, params, interval)) {
++        if (ValidateByReinterpretation(surface_id, params, interval)) {
++            const Surface& reinterpreted = slot_surfaces[surface_id];
+             CITRA_FRAME_DUMP("cache reinterpret -> {} {}x{} t{} @{:08X}",
+-                             PixelFormatAsString(surface.pixel_format), params.width, params.height,
+-                             static_cast<u32>(surface.type), params.addr);
++                             PixelFormatAsString(reinterpreted.pixel_format), params.width, params.height,
++                             static_cast<u32>(reinterpreted.type), params.addr);
+             notify_validated(interval);
+             continue;
+         }
++        // A conversion that went through a surface of its own (0.75x) and failed can have
++        // moved slot_surfaces: look the surface up again
++        if (&slot_surfaces[surface_id] != &surface) {
++            continue;
++        }
+ 
+         // A tile-aligned alias need not begin at the same column as the render target.
+         static const bool copy_tiles = [] {
+@@ -1976,7 +2074,8 @@
+     }
+ }
+ 
+-// Copy tile-aligned guest bytes between RGBA8 textures at the same integer scale.
++// Copy tile-aligned guest bytes between RGBA8 textures at the same scale. Tiles are whole
++// host pixels at every quarter step, and at 0.75x.
+ // Split at either image's row boundary, then coalesce consecutive rows into blits.
+ template <class T>
+ auto RasterizerCache<T>::CopyDirtyTiles(SurfaceId dest_id, SurfaceInterval interval)
+@@ -1986,7 +2085,6 @@
+         return s.is_tiled && s.pixel_format == PixelFormat::RGBA8 &&
+                s.texture_type == TextureType::Texture2D &&
+                s.res_scale.Steps() >= Common::ResolutionScale::STEPS &&
+-               s.res_scale.Steps() % Common::ResolutionScale::STEPS == 0 &&
+                !s.IsCustom() && !s.half_scale_x && !s.half_scale_y && s.levels == 1 &&
+                s.sample_count == 1 && s.width == s.stride && s.width >= 8 &&
+                s.width % 8 == 0 && s.height % 8 == 0;
+@@ -2000,7 +2098,7 @@
+         const auto part = region & interval;
+         auto& src = slot_surfaces[owner];
+         if (owner == dest_id || !eligible(src) || src.width != dest.width ||
+-            src.res_scale != dest.res_scale ||
++            src.res_scale != dest.res_scale || src.reduced_scale != dest.reduced_scale ||
+             !boost::icl::contains(src.GetInterval(), part) ||
+             !boost::icl::contains(dest.GetInterval(), part) || !src.IsRegionValid(part) ||
+             (part.lower() - src.addr) % tile_bytes || (part.lower() - dest.addr) % tile_bytes ||
+@@ -2033,14 +2131,15 @@
+             addr += tiles * tile_bytes;
+         }
+         NoteFullSizeUse(src);
+-        const u32 scale = src.res_scale.RoundedUp();
++        // All of these are multiples of eight guest pixels, so the host values are exact
++        const SurfaceScale scale = src.Scaling();
+         for (auto& copy : copies) {
+-            copy.src_offset.x *= scale;
+-            copy.src_offset.y *= scale;
+-            copy.dst_offset.x *= scale;
+-            copy.dst_offset.y *= scale;
+-            copy.extent.width *= scale;
+-            copy.extent.height *= scale;
++            copy.src_offset.x = scale.X(copy.src_offset.x);
++            copy.src_offset.y = scale.Y(copy.src_offset.y);
++            copy.dst_offset.x = scale.X(copy.dst_offset.x);
++            copy.dst_offset.y = scale.Y(copy.dst_offset.y);
++            copy.extent.width = scale.X(copy.extent.width);
++            copy.extent.height = scale.Y(copy.extent.height);
+         }
+         if (runtime.CopyTextures(src, dest, copies)) {
+             ++tile_copies;
+@@ -2060,7 +2159,7 @@
+     Surface& surface = slot_surfaces[surface_id];
+     if (surface.levels != 1 || surface.stride != surface.width ||
+         surface.texture_type != TextureType::Texture2D || surface.half_scale_x ||
+-        surface.half_scale_y) {
++        surface.half_scale_y || surface.reduced_scale) {
+         return false;
+     }
+     const u32 pixel_size = surface.BytesInPixels(1);
+@@ -2170,8 +2269,9 @@
+ }
+ 
+ template <class T>
+-bool RasterizerCache<T>::ValidateByReinterpretation(Surface& surface, SurfaceParams params,
++bool RasterizerCache<T>::ValidateByReinterpretation(SurfaceId surface_id, SurfaceParams params,
+                                                     const SurfaceInterval& interval) {
++    Surface& surface = slot_surfaces[surface_id];
+     SurfaceId reinterpret_id =
+         FindMatch<MatchFlags::Reinterpret>(params, ScaleMatch::Ignore, interval);
+     if (reinterpret_id) {
+@@ -2196,6 +2296,41 @@
+             return false;
+         }
+         const PAddr addr = boost::icl::lower(interval);
++        if (src_surface.reduced_scale != surface.reduced_scale) {
++            // The two images differ in size (0.75x): convert into an image of the source's
++            // size and filter that into the destination. Without this the contents would go
++            // through guest memory, which waits for the GPU.
++            SurfaceParams temp_params = surface;
++            temp_params.reduced_scale = src_surface.reduced_scale;
++            // CreateSurface can grow slot_surfaces: no references are held across it
++            const SurfaceId temp_id = CreateSurface(temp_params);
++            Sentence(temp_id);
++            Surface& src = slot_surfaces[reinterpret_id];
++            Surface& dst = slot_surfaces[surface_id];
++            Surface& temp = slot_surfaces[temp_id];
++            const SurfaceParams copy_params = dst.FromInterval(copy_interval);
++            const auto src_rect = src.GetScaledSubRect(copy_params);
++            const auto temp_rect = temp.GetScaledSubRect(copy_params);
++            const u32 level = dst.LevelOf(addr);
++            const TextureCopy reinterpret = {
++                .src_level = src.LevelOf(addr),
++                .dst_level = level,
++                .src_offset = {src_rect.left, src_rect.bottom},
++                .dst_offset = {temp_rect.left, temp_rect.bottom},
++                .extent = {std::min(src_rect.GetWidth(), temp_rect.GetWidth()),
++                           std::min(src_rect.GetHeight(), temp_rect.GetHeight())},
++            };
++            if (!runtime.Reinterpret(src, temp, reinterpret)) {
++                return false;
++            }
++            const TextureBlit blit = {
++                .src_level = level,
++                .dst_level = level,
++                .src_rect = temp_rect,
++                .dst_rect = dst.GetScaledSubRect(copy_params),
++            };
++            return runtime.BlitTextures(temp, dst, blit);
++        }
+         const SurfaceParams copy_params = surface.FromInterval(copy_interval);
+         const auto src_rect = src_surface.GetScaledSubRect(copy_params);
+         const auto dst_rect = surface.GetScaledSubRect(copy_params);
+@@ -2771,7 +2906,8 @@
+                 // Its resolution scale is equal or less than the incoming texture
+                 && (candidate.res_scale <= params.res_scale) &&
+                 (candidate.half_scale_x == params.half_scale_x) &&
+-                (candidate.half_scale_y == params.half_scale_y)
++                (candidate.half_scale_y == params.half_scale_y) &&
++                (candidate.reduced_scale == params.reduced_scale)
+                 // Its sample count is equal or less than the incoming texture
+                 && (candidate.sample_count <= params.sample_count);
+         };
+--- a/src/video_core/rasterizer_cache/rasterizer_cache_base.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+@@ -272,13 +272,13 @@
+     void DownloadFillSurface(Surface& surface, SurfaceInterval interval);
+ 
+     /// Attempt to find a reinterpretable surface in the cache and use it to copy for validation
+-    bool ValidateByReinterpretation(Surface& surface, SurfaceParams params,
++    bool ValidateByReinterpretation(SurfaceId surface_id, SurfaceParams params,
+                                     const SurfaceInterval& interval);
+ 
+     u64 tile_copies{};
+     u64 tile_copy_bytes{};
+ 
+-    /// Copy tile-aligned bytes between equal-pitch RGBA8 surfaces at one integer scale.
++    /// Copy tile-aligned bytes between equal-pitch RGBA8 surfaces at one scale.
+     SurfaceInterval CopyDirtyTiles(SurfaceId dest_id, SurfaceInterval interval);
+ 
+     /// Attempt to fill the interval from the surfaces that hold its newest contents with another
+@@ -487,6 +487,22 @@
+ 
+     std::vector<DownscaledTarget> downscaled_targets;
+ 
++    /// A buffer of a 3D scene at the 0.75x resolution: drawn to with colour and depth at once
++    /// at least once, and reduced from then on
++    struct ReducedTarget {
++        PAddr addr;
++        u32 width;
++        u32 height;
++        PixelFormat pixel_format;
++    };
++    /// Gives a 3D render target, and the depth buffer used with it, the reduced scale
++    void ApplyReducedTargetScale(SurfaceParams& color_params, SurfaceParams& depth_params,
++                                 bool using_color_fb, bool using_depth_fb, bool shadow_rendering);
++    /// Whether the 0.75x resolution is asked for and the runtime can do it
++    bool AskedReducedScale() const;
++    std::vector<ReducedTarget> reduced_targets;
++    bool reduced_scale_asked{};
++
+     // The texture can be taller than the transferred rows (3DS textures are padded to
+     // powers of two). Match the base, row pitch and format as well as the row count.
+     struct NativeDownscale {
+--- a/src/video_core/rasterizer_cache/surface_params.h
++++ b/src/video_core/rasterizer_cache/surface_params.h
+@@ -65,13 +65,13 @@
+     }
+ 
+     [[nodiscard]] SurfaceScale Scaling() const noexcept {
+-        return {res_scale, half_scale_x, half_scale_y};
++        return {res_scale, half_scale_x, half_scale_y, reduced_scale};
+     }
+ 
+     /// True when one host pixel is one guest pixel along both axes: no resolution scale and
+     /// no half scale. (A half scale target at 1x has a native res_scale but is not this.)
+     [[nodiscard]] bool IsUnscaled() const noexcept {
+-        return res_scale.IsNative() && !half_scale_x && !half_scale_y;
++        return res_scale.IsNative() && !half_scale_x && !half_scale_y && !reduced_scale;
+     }
+ 
+     [[nodiscard]] u32 GetScaledWidth() const noexcept {
+@@ -125,6 +125,9 @@
+     /// where the full scale would render samples that never reach the screen.
+     bool half_scale_x = false;
+     bool half_scale_y = false;
++    /// The surface has three quarters of res_scale on both axes: a 3D render target (or what
++    /// it is copied to) at the 0.75x resolution, where res_scale itself stays native
++    bool reduced_scale = false;
+ 
+     bool is_tiled = false;
+     TextureType texture_type = TextureType::Texture2D;
+--- a/src/video_core/rasterizer_cache/surface_scale.h
++++ b/src/video_core/rasterizer_cache/surface_scale.h
+@@ -11,8 +11,9 @@
+ namespace VideoCore {
+ 
+ /**
+- * Number of host pixels per guest pixel along each axis of a surface: res_scale, or half of
+- * that along an axis marked as half.
++ * Number of host pixels per guest pixel along each axis of a surface: res_scale, three
++ * quarters of it on a reduced surface (the 0.75x resolution), and half of that along an axis
++ * marked as half.
+  *
+  * That need not be a whole number. A host pixel belongs to the guest pixel its centre lies in,
+  * which is also what the host goes by when it decides whether a triangle covers it: guest
+@@ -24,6 +25,8 @@
+     Common::ResolutionScale res_scale;
+     bool half_x = false;
+     bool half_y = false;
++    /// Three quarters of res_scale on both axes
++    bool reduced = false;
+ 
+     /// Host pixels per guest pixel in eighths, along each axis
+     [[nodiscard]] constexpr u32 EighthsX() const noexcept {
+@@ -88,7 +91,8 @@
+     static_assert(Common::ResolutionScale::STEPS == 4);
+ 
+     [[nodiscard]] constexpr u32 Eighths(bool half) const noexcept {
+-        return half ? res_scale.Steps() : res_scale.Steps() * 2;
++        const u32 full = reduced ? res_scale.Steps() * 3 / 2 : res_scale.Steps() * 2;
++        return half ? full / 2 : full;
+     }
+ 
+     /// The first host pixel with its centre at or past the border at `value` guest pixels:
+@@ -105,11 +109,18 @@
+ 
+     /// The guest pixel a host pixel belongs to: the one with its centre in it
+     [[nodiscard]] constexpr u32 GuestOf(u32 value, bool half) const noexcept {
+-        return (value * 8 + 4) / Eighths(half);
++        // Below half a host pixel per guest pixel (0.75x on a half axis) the guest pixel under
++        // the centre is not the first or last one a host pixel covers: take what it covers
++        const u32 eighths = Eighths(half);
++        return eighths < 4 ? value * 8 / eighths : (value * 8 + 4) / eighths;
+     }
+ 
+     /// One past the guest pixel that the host pixel before `value` belongs to
+     [[nodiscard]] constexpr u32 GuestEnd(u32 value, bool half) const noexcept {
++        const u32 eighths = Eighths(half);
++        if (eighths < 4) {
++            return (value * 8 + eighths - 1) / eighths;
++        }
+         return value == 0 ? 0 : GuestOf(value - 1, half) + 1;
+     }
+ };
+--- a/src/video_core/renderer_opengl/gl_peel_switches.h
++++ b/src/video_core/renderer_opengl/gl_peel_switches.h
+@@ -4,7 +4,9 @@
+ #pragma once
+ 
+ #include <cstddef>
++#include <cstdint>
+ #include <cstdlib>
++#include <cstring>
+ 
+ namespace OpenGL::PeelSwitch {
+ 
+@@ -41,4 +43,85 @@
+     return !skip_fs && (fs_dirty || invalidate);
+ }
+ 
++/// cand11, PEEL_GL_FS_UNIFORM_DELTA (with direct FS uniforms): what was last uploaded to each
++/// program is kept, and only the vec4 elements of peel_fs_raw that differ from it are uploaded
++/// (nothing at all where none differ). 2: as 1, and now and then the program's uniforms are read
++/// back and compared with the data (repaired and logged where they differ).
++inline int FsUniformDelta() {
++    static const int mode = ModeOf("PEEL_GL_FS_UNIFORM_DELTA");
++    return mode;
++}
++
++/// cand11, PEEL_GL_VERTEX_STREAM_COPY: vertex and index data go into the stream buffers with
++/// StreamCopy below instead of memcpy. 2: each copy of 4 KiB or more takes one of the two at
++/// random and is timed (both speeds are logged), and StreamCopy's result is verified now and then.
++inline int VertexStreamCopy() {
++    static const int mode = ModeOf("PEEL_GL_VERTEX_STREAM_COPY");
++    return mode;
++}
++
++/// A run of vec4 elements to upload
++struct DirtyRun {
++    int first;
++    int count;
++};
++constexpr int MAX_DIRTY_RUNS = 4;
++/// Runs with no more than this many unchanged elements between them are sent as one
++constexpr int DIRTY_RUN_GAP = 4;
++
++/// The runs of 16 byte elements in which `now` differs from `last` (both `elements` long). Every
++/// element that differs is inside one of the runs. Returns how many runs (0: nothing differs).
++inline int DirtyRuns(const void* now, const void* last, int elements,
++                     DirtyRun (&runs)[MAX_DIRTY_RUNS]) {
++    const auto* a = static_cast<const unsigned char*>(now);
++    const auto* b = static_cast<const unsigned char*>(last);
++    int n = 0;
++    for (int i = 0; i < elements; ++i) {
++        std::uint64_t x[2], y[2];
++        std::memcpy(x, a + i * 16, 16);
++        std::memcpy(y, b + i * 16, 16);
++        if (((x[0] ^ y[0]) | (x[1] ^ y[1])) == 0) {
++            continue;
++        }
++        if (n != 0 && (n == MAX_DIRTY_RUNS ||
++                       i - (runs[n - 1].first + runs[n - 1].count) <= DIRTY_RUN_GAP)) {
++            runs[n - 1].count = i - runs[n - 1].first + 1;
++        } else {
++            runs[n++] = {i, 1};
++        }
++    }
++    return n;
++}
++
++/// memcpy for a destination in a write-combined stream buffer and a source that is likely not in
++/// the cache, on an in-order core: whole 64 byte lines to a 64 byte aligned destination, the
++/// source asked for ahead. The two ranges must not overlap. Writes only [dst, dst + n).
++inline void StreamCopy(void* dst_, const void* src_, std::size_t n) {
++    auto* dst = static_cast<unsigned char*>(dst_);
++    const auto* src = static_cast<const unsigned char*>(src_);
++    if (n < 256) {
++        std::memcpy(dst, src, n);
++        return;
++    }
++    unsigned char* const dst_end = dst + n;
++    const unsigned char* const src_end = src + n;
++    // The first 64 bytes as they come, then on from the next line boundary of the destination
++    std::memcpy(dst, src, 64);
++    const std::size_t head = 64 - (reinterpret_cast<std::uintptr_t>(dst) & 63);
++    dst += head;
++    src += head;
++    n -= head;
++    while (n >= 64) {
++        __builtin_prefetch(src + 384);
++        std::memcpy(dst, src, 64);
++        dst += 64;
++        src += 64;
++        n -= 64;
++    }
++    if (n != 0) {
++        // The last 64 bytes (some of them written a second time, with the same values)
++        std::memcpy(dst_end - 64, src_end - 64, 64);
++    }
++}
++
+ } // namespace OpenGL::PeelSwitch
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+@@ -98,6 +98,72 @@
+     return on;
+ }
+ 
++/// PEEL_GL_VERTEX_STREAM_COPY=2 bookkeeping (used by the renderer's thread only)
++struct StreamCopyStats {
++    u64 copies{};
++    std::array<u64, 2> n{}, bytes{}, ns{}; ///< [0] memcpy, [1] StreamCopy; copies of 4 KiB and more
++    u64 verified{}, mismatches{};
++    u32 random = 0x2545F491;
++};
++StreamCopyStats g_stream_copy;
++
++void CheckedRingCopy(u8* dst, const u8* src, std::size_t size) {
++    auto& st = g_stream_copy;
++    // (Which of the two is not tied to the order of the calls: vertex and index copies alternate)
++    st.random ^= st.random << 13;
++    st.random ^= st.random >> 17;
++    st.random ^= st.random << 5;
++    const u32 which = (st.random >> 7) & 1;
++    const bool timed = size >= 4096;
++    const auto begin = timed ? std::chrono::steady_clock::now()
++                             : std::chrono::steady_clock::time_point{};
++    if (which == 0) {
++        std::memcpy(dst, src, size);
++    } else {
++        PeelSwitch::StreamCopy(dst, src, size);
++    }
++    if (timed) {
++        st.n[which]++;
++        st.bytes[which] += size;
++        st.ns[which] += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
++                                             std::chrono::steady_clock::now() - begin)
++                                             .count());
++    }
++    if (which == 1 && (st.random & 0x3F00) == 0) {
++        // (Reads the stream buffer back: slow, so seldom. The game may write the source in the
++        // middle of this, hence the second copy before it counts as a mismatch.)
++        st.verified++;
++        if (std::memcmp(dst, src, size) != 0) {
++            PeelSwitch::StreamCopy(dst, src, size);
++            if (std::memcmp(dst, src, size) != 0 && ++st.mismatches <= 20) {
++                LOG_ERROR(Render_OpenGL, "VERTEX_STREAM_COPY check: {} bytes differ", size);
++            }
++        }
++    }
++    if (++st.copies % 50000 == 0) {
++        const auto per_kib = [&](int i) {
++            return st.bytes[i] != 0 ? static_cast<double>(st.ns[i]) * 1024.0 / st.bytes[i] : 0.0;
++        };
++        LOG_INFO(Render_OpenGL,
++                 "VERTEX_STREAM_COPY check: {} copies; 4 KiB and more: memcpy {:.1f} ns/KiB over {} "
++                 "({} KiB), StreamCopy {:.1f} ns/KiB over {} ({} KiB); {} verified, {} mismatches",
++                 st.copies, per_kib(0), st.n[0], st.bytes[0] / 1024, per_kib(1), st.n[1],
++                 st.bytes[1] / 1024, st.verified, st.mismatches);
++    }
++}
++
++/// A copy of vertex or index data into a stream buffer (PEEL_GL_VERTEX_STREAM_COPY)
++inline void RingCopy(u8* dst, const u8* src, std::size_t size) {
++    const int mode = PeelSwitch::VertexStreamCopy();
++    if (mode == 0) {
++        std::memcpy(dst, src, size);
++    } else if (mode == 1) {
++        PeelSwitch::StreamCopy(dst, src, size);
++    } else {
++        CheckedRingCopy(dst, src, size);
++    }
++}
++
+ /// PEEL_GL_FS_UBO_SKIP bookkeeping (summary line every 300 frames in last.log)
+ struct FsUboStats {
+     u64 calls{};         ///< UploadUniforms calls (after the first Apply)
+@@ -740,7 +806,7 @@
+             // writing, from the copy that came with the command (the game may have written the
+             // page again since the hand-over), else the memory itself, as before (no copy then)
+             if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
+-                std::memcpy(array_ptr, src, data_size);
++                RingCopy(array_ptr, src, data_size);
+             } else {
+                 std::memset(array_ptr, 0, data_size);
+             }
+@@ -988,7 +1054,7 @@
+         }
+         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvMap);
+-        std::memcpy(buffer_ptr, index_data, index_buffer_size);
++        RingCopy(buffer_ptr, index_data, index_buffer_size);
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvIcopy);
+         VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CIBytes, index_buffer_size);
+         index_buffer.Unmap(index_buffer_size);
+@@ -1538,6 +1604,7 @@
+ 
+     screen_info.display_texture = src_surface.Handle();
+     screen_info.display_tick = src_surface.ModificationTick();
++    screen_info.display_reduced = src_surface.reduced_scale;
+ 
+     return true;
+ }
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+@@ -814,8 +814,25 @@
+ 
+     /// PEEL_GL_DIRECT_FS_UNIFORMS: the location of peel_fs_raw in each program drawn with,
+     /// valid while OGLProgram::Deletions() stays at fs_raw_deletions
+-    std::unordered_map<GLuint, GLint> fs_raw_locations;
++    struct FsRawProgram {
++        GLint location = -1;
++        /// PEEL_GL_FS_UNIFORM_DELTA: active elements of peel_fs_raw, at consecutive locations
++        /// (0: not known to be so, the whole array is sent or nothing)
++        GLint elements = 0;
++        /// PEEL_GL_FS_UNIFORM_DELTA: what the program's uniforms hold
++        std::unique_ptr<u8[]> last;
++    };
++    std::unordered_map<GLuint, FsRawProgram> fs_raw_locations;
+     u32 fs_raw_deletions = 0;
++    /// PEEL_GL_FS_UNIFORM_DELTA: the entry of the last draw (no hash lookup for the same program),
++    /// how many copies are kept, and counts for the log
++    GLuint fs_raw_last_program = 0;
++    FsRawProgram* fs_raw_last = nullptr;
++    u32 fs_raw_kept = 0;
++    struct FsDeltaStats {
++        u64 calls{}, unchanged{}, partial{}, full{}, elements{}, verified{}, mismatches{};
++    };
++    FsDeltaStats fs_delta;
+ 
+     std::unique_ptr<GLESStageBinaryCache> stage_binary_cache;
+     ProgrammableVertexShaders programmable_vertex_shaders;
+@@ -1822,6 +1839,36 @@
+ namespace {
+ std::atomic<u32> g_fs_block_programs{};
+ std::atomic<u32> g_fs_block_hits{};
++
++/// PEEL_GL_FS_UNIFORM_DELTA: programs whose last upload is kept (1376 bytes each)
++constexpr u32 FS_RAW_KEPT_MAX = 256;
++/// PEEL_GL_FS_UNIFORM_DELTA=2: every how many draws the uniforms are read back
++constexpr u64 FS_DELTA_VERIFY_EVERY = 127;
++constexpr u64 FS_DELTA_REPORT_EVERY = 20000;
++
++/// How many elements of peel_fs_raw the program has, if element i is at location + i (the
++/// condition for uploading a part of the array); 0 otherwise
++GLint FsRawElements(GLuint program, GLint location, GLint most) {
++    const GLchar* const name = "peel_fs_raw[0]";
++    GLuint index = GL_INVALID_INDEX;
++    glGetUniformIndices(program, 1, &name, &index);
++    if (index == GL_INVALID_INDEX) {
++        return 0;
++    }
++    GLint size = 0;
++    glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_SIZE, &size);
++    if (size < 1 || size > most) {
++        return 0;
++    }
++    if (size > 1) {
++        char last[32];
++        std::snprintf(last, sizeof(last), "peel_fs_raw[%d]", size - 1);
++        if (glGetUniformLocation(program, last) != location + size - 1) {
++            return 0;
++        }
++    }
++    return size;
++}
+ } // namespace
+ 
+ bool ShaderProgramManager::DirectFSUniformsOn() const {
+@@ -1845,28 +1892,118 @@
+     if (deletions != impl->fs_raw_deletions) {
+         impl->fs_raw_locations.clear();
+         impl->fs_raw_deletions = deletions;
++        impl->fs_raw_last_program = 0;
++        impl->fs_raw_last = nullptr;
++        impl->fs_raw_kept = 0;
+     }
+-    auto [found, is_new] = impl->fs_raw_locations.try_emplace(program, -1);
+-    if (is_new) {
+-        found->second = glGetUniformLocation(program, "peel_fs_raw[0]");
+-        if (PeelSwitch::FsUboSkip() == 2) {
+-            // PEEL_GL_FS_UBO_SKIP=2: does this program still read the fs_data uniform block?
+-            // (GL_INVALID_INDEX: not an active block, so UniformBindings::FSData is never read)
+-            g_fs_block_programs.fetch_add(1);
+-            if (glGetUniformBlockIndex(program, "fs_data") != GL_INVALID_INDEX) {
+-                const u32 n = g_fs_block_hits.fetch_add(1) + 1;
+-                if (n <= 20) {
+-                    LOG_ERROR(Render_OpenGL,
+-                              "FS_UBO_SKIP check: program {} still has the fs_data block", program);
++    static_assert(sizeof(data) % 16 == 0);
++    constexpr GLsizei total = static_cast<GLsizei>(sizeof(data) / 16);
++    const int delta = PeelSwitch::FsUniformDelta();
++    Impl::FsRawProgram* entry = impl->fs_raw_last;
++    if (delta == 0 || program != impl->fs_raw_last_program) {
++        auto [found, is_new] = impl->fs_raw_locations.try_emplace(program);
++        // (References into an unordered_map stay valid when other entries are added)
++        entry = &found->second;
++        impl->fs_raw_last_program = program;
++        impl->fs_raw_last = entry;
++        if (is_new) {
++            entry->location = glGetUniformLocation(program, "peel_fs_raw[0]");
++            if (delta != 0 && entry->location >= 0) {
++                entry->elements = FsRawElements(program, entry->location, total);
++            }
++            if (PeelSwitch::FsUboSkip() == 2) {
++                // PEEL_GL_FS_UBO_SKIP=2: does this program still read the fs_data uniform block?
++                // (GL_INVALID_INDEX: not an active block, so UniformBindings::FSData is never read)
++                g_fs_block_programs.fetch_add(1);
++                if (glGetUniformBlockIndex(program, "fs_data") != GL_INVALID_INDEX) {
++                    const u32 n = g_fs_block_hits.fetch_add(1) + 1;
++                    if (n <= 20) {
++                        LOG_ERROR(Render_OpenGL,
++                                  "FS_UBO_SKIP check: program {} still has the fs_data block",
++                                  program);
++                    }
+                 }
+             }
+         }
+     }
+-    const GLint location = found->second;
++    const GLint location = entry->location;
+     if (location < 0) return; // A depth-only shader can eliminate the entire block.
+-    static_assert(sizeof(data) % 16 == 0);
+-    glProgramUniform4uiv(program, location, static_cast<GLsizei>(sizeof(data) / 16),
+-                         reinterpret_cast<const GLuint*>(&data));
++    const auto* const words = reinterpret_cast<const GLuint*>(&data);
++    if (delta == 0) {
++        glProgramUniform4uiv(program, location, total, words);
++        return;
++    }
++
++    // PEEL_GL_FS_UNIFORM_DELTA. The uniforms of a program keep their values until it is deleted
++    // (everything kept is dropped then, see above); no program is linked a second time, and this
++    // function is the only writer of peel_fs_raw.
++    auto& st = impl->fs_delta;
++    st.calls++;
++    const auto* const bytes = reinterpret_cast<const u8*>(&data);
++    if (!entry->last) {
++        glProgramUniform4uiv(program, location, total, words);
++        st.full++;
++        st.elements += total;
++        if (impl->fs_raw_kept < FS_RAW_KEPT_MAX) {
++            entry->last.reset(new u8[sizeof(data)]);
++            std::memcpy(entry->last.get(), bytes, sizeof(data));
++            impl->fs_raw_kept++;
++        }
++    } else if (entry->elements == 0) {
++        if (std::memcmp(entry->last.get(), bytes, sizeof(data)) == 0) {
++            st.unchanged++;
++        } else {
++            glProgramUniform4uiv(program, location, total, words);
++            std::memcpy(entry->last.get(), bytes, sizeof(data));
++            st.full++;
++            st.elements += total;
++        }
++    } else {
++        PeelSwitch::DirtyRun runs[PeelSwitch::MAX_DIRTY_RUNS];
++        const int n = PeelSwitch::DirtyRuns(bytes, entry->last.get(), entry->elements, runs);
++        if (n == 0) {
++            st.unchanged++;
++        } else {
++            st.partial++;
++        }
++        for (int i = 0; i < n; ++i) {
++            const int first = runs[i].first;
++            glProgramUniform4uiv(program, location + first, runs[i].count, words + first * 4);
++            std::memcpy(entry->last.get() + first * 16, bytes + first * 16, runs[i].count * 16);
++            st.elements += runs[i].count;
++        }
++    }
++    if (delta != 2) {
++        return;
++    }
++    if (st.calls % FS_DELTA_VERIFY_EVERY == 0) {
++        // Every active element the program holds must be what a full upload would have left
++        st.verified++;
++        const GLint check = std::max(entry->elements, 1);
++        for (GLint i = 0; i < check; ++i) {
++            GLuint held[4]{};
++            glGetUniformuiv(program, location + i, held);
++            if (std::memcmp(held, words + i * 4, sizeof(held)) != 0) {
++                if (++st.mismatches <= 20) {
++                    LOG_ERROR(Render_OpenGL,
++                              "FS_UNIFORM_DELTA check: program {} element {} of {} differs", program,
++                              i, check);
++                }
++                glProgramUniform4uiv(program, location, total, words);
++                if (entry->last) {
++                    std::memcpy(entry->last.get(), bytes, sizeof(data));
++                }
++                break;
++            }
++        }
++    }
++    if (st.calls % FS_DELTA_REPORT_EVERY == 0) {
++        LOG_INFO(Render_OpenGL,
++                 "FS_UNIFORM_DELTA check: {} draws, {} unchanged, {} partial, {} full, {} vec4 sent "
++                 "of {}, {} programs kept, {} read back, {} mismatches",
++                 st.calls, st.unchanged, st.partial, st.full, st.elements, st.calls * total,
++                 impl->fs_raw_kept, st.verified, st.mismatches);
++    }
+ }
+ 
+ u64 ShaderProgramManager::GetProgramID() const {
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+@@ -551,7 +551,8 @@
+     // The texture filters scale by res_scale on both axes; a half scale image is filled the
+     // plain way
+     if (!IsUnscaled() &&
+-        (half_scale_x || half_scale_y || !runtime->blit_helper.Filter(*this, blit))) {
++        (half_scale_x || half_scale_y || reduced_scale ||
++         !runtime->blit_helper.Filter(*this, blit))) {
+         BlitScale(blit, true);
+     }
+ }
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.h
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.h
+@@ -80,6 +80,11 @@
+         return half_scale_targets;
+     }
+ 
++    /// Surfaces at three quarters of the scale (the 0.75x resolution)
++    bool SupportsReducedTargets() const noexcept {
++        return true;
++    }
++
+     /// Also targets never drawn with a depth buffer (AZAHAR_GL_HALF_SCALE_TARGETS=2)
+     bool HalfScaleTargetsWithoutDepth() const noexcept {
+         return half_scale_without_depth;
+--- a/src/video_core/renderer_opengl/renderer_opengl.cpp
++++ b/src/video_core/renderer_opengl/renderer_opengl.cpp
+@@ -597,6 +597,7 @@
+         screen_info.display_texture = screen_info.texture.resource.handle;
+         screen_info.display_texcoords = Common::Rectangle<f32>(0.f, 0.f, 1.f, 1.f);
+         screen_info.display_tick = 0; // (loaded anew: never the same)
++        screen_info.display_reduced = false;
+ 
+         rasterizer.FlushRegion(framebuffer_addr, framebuffer.stride * framebuffer.height);
+ 
+@@ -897,7 +898,9 @@
+         break;
+     }
+ 
+-    const float scale_factor = GetResolutionScaleFactor().Factor();
++    // Host texels per guest pixel of the image shown, which SGSR steps by
++    const float scale_factor =
++        GetResolutionScaleFactor().Factor() * (screen_info.display_reduced ? 0.75f : 1.f);
+     const bool sgsr = uniform_sgsr_enabled >= 0 &&
+                       (&screen_info != &screen_infos[2] ||
+                        Settings::values.screen_upscaling_bottom.GetValue());
+@@ -978,7 +981,8 @@
+         break;
+     }
+ 
+-    const float scale_factor = GetResolutionScaleFactor().Factor();
++    const float scale_factor =
++        GetResolutionScaleFactor().Factor() * (screen_info_l.display_reduced ? 0.75f : 1.f);
+     const GLuint sampler = samplers[Settings::values.filter_mode.GetValue()].handle;
+     glUniform4f(uniform_i_resolution,
+                 static_cast<float>(screen_info_l.texture.width * scale_factor),
+--- a/src/video_core/renderer_opengl/renderer_opengl.h
++++ b/src/video_core/renderer_opengl/renderer_opengl.h
+@@ -41,6 +41,8 @@
+     /// PEEL_GL_SKIP_UNCHANGED_PRESENT: the modification tick of the cache surface shown (see
+     /// RasterizerOpenGL::AccelerateDisplay), 0 when it was loaded from memory instead
+     u64 display_tick{};
++    /// The image shown has three quarters of the resolution scale (0.75x)
++    bool display_reduced{};
+ };
+ 
+ class RendererOpenGL : public VideoCore::RendererBase {
+--- a/src/video_core/renderer_vulkan/vk_texture_runtime.h
++++ b/src/video_core/renderer_vulkan/vk_texture_runtime.h
+@@ -204,6 +204,10 @@
+     bool NeedsConversion(const Surface& surface) const;
+ 
+     /// Returns true if surfaces may have half the resolution scale along an axis
++    bool SupportsReducedTargets() const noexcept {
++        return false;
++    }
++
+     bool SupportsHalfScaleTargets() const noexcept {
+         return true;
+     }
+--- a/src/video_core/shader/generator/pica_fs_config.cpp
++++ b/src/video_core/shader/generator/pica_fs_config.cpp
+@@ -106,7 +106,9 @@
+         }
+     }
+     // A resolution factor of 0 follows the window, which is above the console's as a rule
+-    bool gpu_picks_level = Settings::values.resolution_factor.GetValue() != 1.f;
++    // (0.75x shares the shaders of 1x)
++    const float resolution_factor = Settings::values.resolution_factor.GetValue();
++    bool gpu_picks_level = resolution_factor == 0.f || resolution_factor > 1.f;
+     if (Common::TraceMarkers::Experiments() & Common::TraceMarkers::LegacyTextureLod) {
+         one_level = 0;
+         gpu_picks_level = false;

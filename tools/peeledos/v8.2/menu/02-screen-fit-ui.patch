@@ -1,0 +1,179 @@
+diff -ruN a/system/rootfs/usr/libexec/banana/run-peel b/system/rootfs/usr/libexec/banana/run-peel
+--- a/system/rootfs/usr/libexec/banana/run-peel	2026-12-07 21:49:53.199601300 +0900
++++ b/system/rootfs/usr/libexec/banana/run-peel	2026-12-07 21:49:53.202618000 +0900
+@@ -32,6 +32,8 @@
+ menu_language=en
+ # Zest frame generation for the top screen: off unless the menu (or the caller) turns it on.
+ framegen=${PEEL_TOP_FRAMEGEN:-0}
++# Screen fit: keep the 3DS aspect unless the menu (or the caller) picks another fit (stretch, crop, half).
++screen_fit=${PEEL_SCREEN_FIT:-aspect}
+ if [ -r "$settings" ]; then
+     peel_setting() {
+         awk -v key="$1" '
+@@ -52,6 +54,7 @@
+     # The pause menu follows the OS UI, independently of the emulated 3DS language.
+     case $(peel_setting language) in ko) menu_language=ko ;; esac
+     case $(peel_setting peel_framegen) in on) framegen=1 ;; off) framegen=0 ;; esac
++    case $(peel_setting peel_screen_fit) in aspect|stretch|crop|half) screen_fit=$(peel_setting peel_screen_fit) ;; esac
+     resolution=$(peel_setting peel_resolution)
+     upscaling=$(peel_setting peel_upscaling)
+     language=$(peel_setting peel_language)
+@@ -85,7 +88,9 @@
+ PEEL_MENU_LANGUAGE=$menu_language
+ case "$framegen" in 1) ;; *) framegen=0 ;; esac
+ PEEL_TOP_FRAMEGEN=$framegen
+-export PEEL_MENU_LANGUAGE PEEL_TOP_FRAMEGEN
++case "$screen_fit" in stretch|crop|half) ;; *) screen_fit=aspect ;; esac
++PEEL_SCREEN_FIT=$screen_fit
++export PEEL_MENU_LANGUAGE PEEL_TOP_FRAMEGEN PEEL_SCREEN_FIT
+ 
+ HOME=$state
+ XDG_CONFIG_HOME=$state
+diff -ruN a/tools/peeledos/tests/screen-fit-settings.py b/tools/peeledos/tests/screen-fit-settings.py
+--- a/tools/peeledos/tests/screen-fit-settings.py	1970-01-01 09:00:00.000000000 +0900
++++ b/tools/peeledos/tests/screen-fit-settings.py	2026-12-07 21:49:53.416102900 +0900
+@@ -0,0 +1,88 @@
++"""Exercise the real launcher's screen-fit setting without device writes."""
++from pathlib import Path
++import os
++import subprocess
++import tempfile
++import unittest
++
++ROOT = Path(__file__).resolve().parents[3]
++
++
++class ScreenFitSettings(unittest.TestCase):
++    def launch(self, settings, env=None):
++        with tempfile.TemporaryDirectory(prefix="peel-fit-settings-") as tmp:
++            root = Path(tmp)
++            runtime = root / "runtime"
++            runtime.mkdir()
++            (runtime / "peel").write_text("#!/bin/sh\nexit 0\n")
++            (runtime / "peel").chmod(0o755)
++            (runtime / "azahar_libretro.so").touch()
++            options = 'citra_resolution_factor = "1"\ncitra_language_value = "Korean"\n'
++            (runtime / "core-options.cfg").write_text(options)
++            if settings is not None:
++                (root / "settings.conf").write_text(settings)
++            game = root / "game.3dsx"
++            game.touch()
++            script = (ROOT / "system/rootfs/usr/libexec/banana/run-peel").read_text().split('mkdir -p "$state"', 1)[0]
++            for old, new in [
++                ("runtime=/usr/lib/peel", f"runtime={runtime}"),
++                ("state=/data/peel", f"state={root}/state"),
++                ("legacy=/data/3ds-dev", f"legacy={root}/legacy"),
++                ("settings=${BANANA_DATA:-/data/banana}/settings.conf", f"settings={root}/settings.conf"),
++                ("/run/peel-options.XXXXXX", f"{root}/options.XXXXXX"),
++            ]:
++                self.assertIn(old, script)
++                script = script.replace(old, new)
++            # Report what the frontend would inherit from its environment.
++            script += '\nsh -c \'printf "FIT=%s\\n" "$PEEL_SCREEN_FIT"\'\ncat "$PEEL_OPTS"\n'
++            script += 'printf "MESA=%s\\nGBM=%s\\nOPTS=%s\\n" "$LD_LIBRARY_PATH" "$GBM_BACKENDS_PATH" "$PEEL_OPTS"\n'
++            run_env = {k: v for k, v in os.environ.items() if k != "PEEL_SCREEN_FIT"}
++            run_env["LD_LIBRARY_PATH"] = "/existing-test-lib"
++            run_env.update(env or {})
++            result = subprocess.check_output(["sh", "-c", script, "run-peel", str(game)], text=True, env=run_env)
++            self.assertEqual((runtime / "core-options.cfg").read_text(), options)
++            self.assertFalse(list(root.glob("options.*")))
++            return result
++
++    def fit(self, settings, env=None):
++        lines = [l for l in self.launch(settings, env).splitlines() if l.startswith("FIT=")]
++        self.assertEqual(len(lines), 1)
++        return lines[0].split("=", 1)[1]
++
++    def test_default_keeps_aspect(self):
++        for settings in (None, "", "language = ko\n", "peel_framegen = on\n"):
++            self.assertEqual(self.fit(settings), "aspect")
++
++    def test_menu_choice(self):
++        for value, expected in (("stretch", "stretch"), ('"stretch"', "stretch"), ("aspect", "aspect"),
++                                ("crop", "crop"), ('"half"', "half")):
++            self.assertEqual(self.fit(f"peel_screen_fit = {value}\n"), expected)
++
++    def test_invalid_values_keep_aspect(self):
++        for value in ("1", "on", "STRETCH", "Crop", "halfway", "broken"):
++            self.assertEqual(self.fit(f"peel_screen_fit = {value}\n"), "aspect")
++
++    def test_caller_environment_and_menu_override(self):
++        self.assertEqual(self.fit("", {"PEEL_SCREEN_FIT": "stretch"}), "stretch")
++        self.assertEqual(self.fit("peel_screen_fit = aspect\n", {"PEEL_SCREEN_FIT": "stretch"}), "aspect")
++        self.assertEqual(self.fit("", {"PEEL_SCREEN_FIT": "yes"}), "aspect")
++        for value in ("crop", "half"):
++            self.assertEqual(self.fit("", {"PEEL_SCREEN_FIT": value}), value)
++        self.assertEqual(self.fit("peel_screen_fit = half\n", {"PEEL_SCREEN_FIT": "crop"}), "half")
++
++    def test_menu_values_and_korean_labels_agree(self):
++        menu = (ROOT / "ui/src/settings.cpp").read_text(encoding="utf-8")
++        self.assertIn('"peel_screen_fit", { "Keep aspect", "Stretch to fill", "Crop sides", "Half-way" }, '
++                      '{ "aspect", "stretch", "crop", "half" });', menu)
++        defaults = (ROOT / "ui/src/settings_defaults.cpp").read_text(encoding="utf-8")
++        self.assertIn('PEEL_FIT[] = { "aspect", "stretch", "crop", "half", nullptr };', defaults)
++        self.assertIn('{ "peel_screen_fit", "aspect", ENUM, PEEL_FIT,', defaults)
++        rows = (ROOT / "ui/assets/lang/ko.tsv").read_text(encoding="utf-8").splitlines()
++        korean = {c[2]: c[3] for c in (r.split("\t") for r in rows) if len(c) == 4 and c[0] == "settings" and not c[1]}
++        for english, label in (("Keep aspect", "비율 유지"), ("Stretch to fill", "화면 늘리기"),
++                               ("Crop sides", "잘라내기"), ("Half-way", "절충"), ("Screen fit", "화면 맞춤")):
++            self.assertEqual(korean.get(english), label)
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff -ruN a/ui/assets/lang/ko.tsv b/ui/assets/lang/ko.tsv
+--- a/ui/assets/lang/ko.tsv	2026-12-07 21:49:53.363319200 +0900
++++ b/ui/assets/lang/ko.tsv	2026-12-07 21:49:53.366407700 +0900
+@@ -169,6 +169,13 @@
+ settings		SGSR 1 with edge direction	SGSR 1 (경계 방향 사용)
+ settings		Frame generation	프레임 생성
+ settings		Zest fills the repeated frames of 30 fps games with generated in-between pictures on the top screen, for smoother motion. It uses extra GPU time and can slow GPU-heavy games; fast motion and effects may stay unsmoothed. Not used while fast-forwarding. Applies on the next launch.	Zest가 30fps 게임에서 반복되는 프레임 자리에 중간 그림을 만들어 위 화면 움직임을 더 부드럽게 합니다. GPU를 더 써서 GPU 부담이 큰 게임은 느려질 수 있고, 빠른 움직임이나 효과는 부드러워지지 않을 수 있습니다. 빨리 감기 중에는 쓰지 않습니다. 다음 게임 실행부터 적용됩니다.
++settings		Screen fit	화면 맞춤
++settings		How the top screen is fitted. Keep aspect: original shape, black bars above and below. Stretch to fill: no bars, 25% taller. Crop sides: no bars, correct shape, 10% cut from each side. Half-way: thin bars, 3% cut from each side, about 6% taller. The bottom screen never changes. F + L3 cycles while playing. Applies on the next launch.	위 화면을 맞추는 방식입니다. 비율 유지: 원래 모양, 위아래 검은 띠. 화면 늘리기: 띠 없음, 세로로 25% 길어짐. 잘라내기: 띠 없음, 원래 모양, 좌우 10%씩 잘림. 절충: 얇은 띠, 좌우 3%씩 잘림, 세로로 약 6% 길어짐. 아래 화면은 늘 같습니다. 게임 중에는 F + L3로 차례대로 바꿉니다. 다음 게임 실행부터 적용됩니다.
++settings		Keep aspect	비율 유지
++settings		Stretch to fill	화면 늘리기
++settings		Crop sides	잘라내기
++settings		Half-way	절충
++settings		Cycle: keep aspect, stretch, crop, half-way.	비율 유지, 화면 늘리기, 잘라내기, 절충 순서로 바꿉니다.
+ settings		3DS language	3DS 본체 언어
+ settings		The emulated 3DS system language. Games that support it can use it the next time they launch.	에뮬레이션하는 3DS의 본체 언어입니다. 해당 언어를 지원하는 게임에 다음 실행부터 적용됩니다.
+ settings		Use existing Peel setting	기존 Peel 설정 사용
+diff -ruN a/ui/src/settings.cpp b/ui/src/settings.cpp
+--- a/ui/src/settings.cpp	2026-12-07 21:49:53.262857900 +0900
++++ b/ui/src/settings.cpp	2026-12-07 21:49:53.264885700 +0900
+@@ -542,6 +542,8 @@
+ 				menu, "peel_upscaling", { "Use existing Peel setting", "Off", "SGSR 1", "SGSR 1 with edge direction" }, { "default", "off", "sgsr1", "sgsr1_edge" });
+ 			add(P3, "3ds", "Frame generation", "Zest fills the repeated frames of 30 fps games with generated in-between pictures on the top screen, for smoother motion. It uses extra GPU time and can slow GPU-heavy games; fast motion and effects may stay unsmoothed. Not used while fast-forwarding. Applies on the next launch.",
+ 				menu, "peel_framegen", { "Off", "On" }, { "off", "on" });
++			add(P3, "3ds", "Screen fit", "How the top screen is fitted. Keep aspect: original shape, black bars above and below. Stretch to fill: no bars, 25% taller. Crop sides: no bars, correct shape, 10% cut from each side. Half-way: thin bars, 3% cut from each side, about 6% taller. The bottom screen never changes. F + L3 cycles while playing. Applies on the next launch.",
++				menu, "peel_screen_fit", { "Keep aspect", "Stretch to fill", "Crop sides", "Half-way" }, { "aspect", "stretch", "crop", "half" });
+ 			add(P3, "3ds", "3DS language", "The emulated 3DS system language. Games that support it can use it the next time they launch.",
+ 				menu, "peel_language",
+ 				{ "Use existing Peel setting", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish", "Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese" },
+@@ -897,6 +899,7 @@
+ 					{ "F + START", "Quit", "Return from the 3DS game to the game list." },
+ 					{ "F + SELECT", "Screenshot", "Save a screenshot of the 3DS game." },
+ 					{ "F + R2", "Fast-forward", "Toggle fast-forward in Peel." },
++					{ "F + L3", "Screen fit", "Cycle: keep aspect, stretch, crop, half-way." },
+ 				});
+ 		}
+ 		// Power: Y on the groups (no tile of its own), straight from the home screen's START
+diff -ruN a/ui/src/settings_defaults.cpp b/ui/src/settings_defaults.cpp
+--- a/ui/src/settings_defaults.cpp	2026-12-07 21:49:53.313572900 +0900
++++ b/ui/src/settings_defaults.cpp	2026-12-07 21:49:53.314577200 +0900
+@@ -39,6 +39,7 @@
+ 		const char* const PEEL_UPSCALING[] = { "default", "off", "sgsr1", "sgsr1_edge", nullptr };
+ 		const char* const PEEL_LANG[] = { "default", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish",
+ 			"Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese", nullptr };
++		const char* const PEEL_FIT[] = { "aspect", "stretch", "crop", "half", nullptr };
+ 		const char* const PANEL[] = { "panel", "off", nullptr };
+ 		const char* const PANEL_THEME[] = { "theme", "dark", nullptr };
+ 		const char* const IDLE[] = { "dim", "off", "on", nullptr };
+@@ -111,6 +112,7 @@
+ 			{ "peel_resolution", "default", ENUM, PEEL_RES, 0, 0, true },
+ 			{ "peel_upscaling", "default", ENUM, PEEL_UPSCALING, 0, 0, true },
+ 			{ "peel_framegen", "off", ENUM, ON_OFF, 0, 0, true },
++			{ "peel_screen_fit", "aspect", ENUM, PEEL_FIT, 0, 0, true },
+ 			{ "peel_language", "default", ENUM, PEEL_LANG, 0, 0, true },
+ 			{ "share", "off", ENUM, ON_OFF, 0, 0 },
+ 			{ "share_login", "password", ENUM, LOGIN, 0, 0 },

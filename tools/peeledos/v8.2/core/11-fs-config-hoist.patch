@@ -1,0 +1,222 @@
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+@@ -152,12 +152,25 @@
+     return enabled && driver.IsOpenGLES();
+ }
+ 
++// PEEL_GL_FS_CONFIG_HOIST=1: no second rounding to 1/255 where the fragment shader
++// configuration already makes the value a rounded one (Profile::gl_tev_reround_skip). The
++// results are the same, the shaders are not: their own disk cache file ("-reround"). Not with
++// AZAHAR_GL_HALF_COMBINERS (16-bit combiners), where it is not shown to give the same results.
++static bool TevReroundSkip(const Driver& driver) {
++    static const bool enabled = [] {
++        const char* value = std::getenv("PEEL_GL_FS_CONFIG_HOIST");
++        return value && std::strcmp(value, "1") == 0;
++    }();
++    return enabled && !(half_combiners && driver.IsOpenGLES());
++}
++
+ static std::string DiskCacheFileSuffix(const Driver& driver) {
+-    return fmt::format("{}{}{}{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
++    return fmt::format("{}{}{}{}{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
+                        half_combiners && driver.IsOpenGLES() ? "-half" : "",
+                        InlineBranches() ? "-inline" : "", UseLightBounds(driver) ? "-lightbounds" : "",
+                        FoldBlackTev(driver) ? "-blacktev" : "",
+-                       DirectFSUniforms(driver) ? "-directfs3" : "");
++                       DirectFSUniforms(driver) ? "-directfs3" : "",
++                       TevReroundSkip(driver) ? "-reround" : "");
+ }
+ 
+ static u64 GetUniqueIdentifier(const Pica::RegsInternal& regs, const ProgramCode& code) {
+@@ -777,6 +790,7 @@
+             .gl_half_combiners = gl_half_combiners,
+             .gl_light_bounds = UseLightBounds(driver),
+             .gl_direct_fs_uniforms = DirectFSUniforms(driver),
++            .gl_tev_reround_skip = TevReroundSkip(driver),
+             .is_vulkan = false,
+         };
+     }
+--- a/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
++++ b/src/video_core/shader/generator/glsl_fs_shader_gen.cpp
+@@ -39,6 +39,80 @@
+             stage.GetColorMultiplier() == 1 && stage.GetAlphaMultiplier() == 1);
+ }
+ 
++// Profile::gl_tev_reround_skip. A value rounded by byteround() is n/255 as the GPU computes it,
++// n = 0..255; rounding it again gives back n and then the same value bit for bit. So a stage that
++// only passes on such a value (Replace, multiplier 1, an unmodified or swizzled component of the
++// previous stage's output or of the combiner buffer filled from it) need not round it again.
++using ByteFlags = std::array<bool, 4>;
++
++static bool ReadsOnlyBytes(Pica::TexturingRegs::TevStageConfig::Source source, u32 index,
++                           std::initializer_list<int> components, const ByteFlags& output,
++                           const ByteFlags& buffer) {
++    using Source = Pica::TexturingRegs::TevStageConfig::Source;
++    const ByteFlags* flags = nullptr;
++    if (source == Source::Previous && index != 0) {
++        // (In stage 0, Previous reads the third source instead)
++        flags = &output;
++    } else if (source == Source::PreviousBuffer) {
++        flags = &buffer;
++    }
++    if (!flags) {
++        return false;
++    }
++    for (const int c : components) {
++        if (!(*flags)[c]) {
++            return false;
++        }
++    }
++    return true;
++}
++
++static bool ColorAlreadyRounded(const Pica::TexturingRegs::TevStageConfig& stage, u32 index,
++                                const ByteFlags& output, const ByteFlags& buffer) {
++    using Stage = Pica::TexturingRegs::TevStageConfig;
++    using ColorModifier = Stage::ColorModifier;
++    if (stage.color_op != Stage::Operation::Replace || stage.GetColorMultiplier() != 1) {
++        return false;
++    }
++    const auto source = stage.color_source1.Value();
++    switch (stage.color_modifier1.Value()) {
++    case ColorModifier::SourceColor:
++        return ReadsOnlyBytes(source, index, {0, 1, 2}, output, buffer);
++    case ColorModifier::SourceAlpha:
++        return ReadsOnlyBytes(source, index, {3}, output, buffer);
++    case ColorModifier::SourceRed:
++        return ReadsOnlyBytes(source, index, {0}, output, buffer);
++    case ColorModifier::SourceGreen:
++        return ReadsOnlyBytes(source, index, {1}, output, buffer);
++    case ColorModifier::SourceBlue:
++        return ReadsOnlyBytes(source, index, {2}, output, buffer);
++    default:
++        return false;
++    }
++}
++
++static bool AlphaAlreadyRounded(const Pica::TexturingRegs::TevStageConfig& stage, u32 index,
++                                const ByteFlags& output, const ByteFlags& buffer) {
++    using Stage = Pica::TexturingRegs::TevStageConfig;
++    using AlphaModifier = Stage::AlphaModifier;
++    if (stage.alpha_op != Stage::Operation::Replace || stage.GetAlphaMultiplier() != 1) {
++        return false;
++    }
++    const auto source = stage.alpha_source1.Value();
++    switch (stage.alpha_modifier1.Value()) {
++    case AlphaModifier::SourceAlpha:
++        return ReadsOnlyBytes(source, index, {3}, output, buffer);
++    case AlphaModifier::SourceRed:
++        return ReadsOnlyBytes(source, index, {0}, output, buffer);
++    case AlphaModifier::SourceGreen:
++        return ReadsOnlyBytes(source, index, {1}, output, buffer);
++    case AlphaModifier::SourceBlue:
++        return ReadsOnlyBytes(source, index, {2}, output, buffer);
++    default:
++        return false;
++    }
++}
++
+ // High precision may or may not be supported in GLES3. If it isn't, use medium precision instead.
+ static constexpr char fragment_shader_precision_OES[] = R"(
+ #if GL_ES
+@@ -214,7 +288,15 @@
+             out += "gl_FragDepth = depth;\n";
+         }
+         // Round the final fragment color to maintain the PICA's 8 bits of precision
+-        out += "combiner_output = byteround(combiner_output);\n";
++        // (Profile::gl_tev_reround_skip: not again when the last stage left it rounded and
++        // nothing changed it since, as fog would)
++        const bool already_rounded = profile.gl_tev_reround_skip &&
++                                     config.texture.fog_mode != TexturingRegs::FogMode::Fog &&
++                                     output_is_byte[0] && output_is_byte[1] &&
++                                     output_is_byte[2] && output_is_byte[3];
++        if (!already_rounded) {
++            out += "combiner_output = byteround(combiner_output);\n";
++        }
+         WriteBlending();
+         out += "color = combiner_output;\n";
+     }
+@@ -487,9 +569,14 @@
+ 
+         // Round the output of each TEV stage to maintain the PICA's 8 bits of precision
+         const char* half = profile.gl_half_combiners ? "mediump " : "";
+-        out += fmt::format(";\n{}vec3 color_output_{} = byteround(", half, index);
+-        AppendColorCombiner(stage.color_op);
+-        out += ");\n";
++        const bool reround = profile.gl_tev_reround_skip != 0;
++        if (reround && ColorAlreadyRounded(stage, index, output_is_byte, buffer_is_byte)) {
++            out += fmt::format(";\n{}vec3 color_output_{} = color_results_1;\n", half, index);
++        } else {
++            out += fmt::format(";\n{}vec3 color_output_{} = byteround(", half, index);
++            AppendColorCombiner(stage.color_op);
++            out += ");\n";
++        }
+ 
+         if (stage.color_op == Pica::TexturingRegs::TevStageConfig::Operation::Dot3_RGBA) {
+             // result of Dot3_RGBA operation is also placed to the alpha component
+@@ -502,23 +589,36 @@
+             out += ";\nalpha_results_3 = ";
+             AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index);
+ 
+-            out += fmt::format(";\n{}float alpha_output_{} = byteround(", half, index);
+-            AppendAlphaCombiner(stage.alpha_op);
+-            out += ");\n";
++            if (reround && AlphaAlreadyRounded(stage, index, output_is_byte, buffer_is_byte)) {
++                out += fmt::format(";\n{}float alpha_output_{} = alpha_results_1;\n", half,
++                                   index);
++            } else {
++                out += fmt::format(";\n{}float alpha_output_{} = byteround(", half, index);
++                AppendAlphaCombiner(stage.alpha_op);
++                out += ");\n";
++            }
+         }
+ 
+         out += fmt::format("combiner_output = vec4("
+                            "clamp(color_output_{} * {}.0, vec3(0.0), vec3(1.0)), "
+                            "clamp(alpha_output_{} * {}.0, 0.0, 1.0));\n",
+                            index, stage.GetColorMultiplier(), index, stage.GetAlphaMultiplier());
++        // A rounded value stays one through a multiplier of 1 (and its clamp)
++        const bool color_byte = stage.GetColorMultiplier() == 1;
++        output_is_byte = {color_byte, color_byte, color_byte, stage.GetAlphaMultiplier() == 1};
+     }
+ 
+     out += "combiner_buffer = next_combiner_buffer;\n";
++    buffer_is_byte = next_buffer_is_byte;
+     if (config.TevStageUpdatesCombinerBufferColor(index)) {
+         out += "next_combiner_buffer.rgb = combiner_output.rgb;\n";
++        next_buffer_is_byte[0] = output_is_byte[0];
++        next_buffer_is_byte[1] = output_is_byte[1];
++        next_buffer_is_byte[2] = output_is_byte[2];
+     }
+     if (config.TevStageUpdatesCombinerBufferAlpha(index)) {
+         out += "next_combiner_buffer.a = combiner_output.a;\n";
++        next_buffer_is_byte[3] = output_is_byte[3];
+     }
+ }
+ 
+--- a/src/video_core/shader/generator/glsl_fs_shader_gen.h
++++ b/src/video_core/shader/generator/glsl_fs_shader_gen.h
+@@ -89,6 +89,11 @@
+     std::string out;
+     bool use_blend_fallback{};
+     bool use_fragment_shader_interlock{};
++    /// Profile::gl_tev_reround_skip: per component (r, g, b, a), whether combiner_output,
++    /// combiner_buffer and next_combiner_buffer hold what a stage rounded to 1/255 (and kept)
++    std::array<bool, 4> output_is_byte{};
++    std::array<bool, 4> buffer_is_byte{};
++    std::array<bool, 4> next_buffer_is_byte{};
+     bool use_fragment_shader_barycentric{};
+ };
+ 
+--- a/src/video_core/shader/generator/profile.h
++++ b/src/video_core/shader/generator/profile.h
+@@ -47,6 +47,9 @@
+     u8 gl_half_combiners{};
+     u8 gl_light_bounds{};
+     u8 gl_direct_fs_uniforms{};
++    /// GLSL (full precision combiners only): skip a rounding to 1/255 where the configuration
++    /// already makes the value a rounded one (PEEL_GL_FS_CONFIG_HOIST=1). Same results.
++    u8 gl_tev_reround_skip{};
+ 
+     u8 vk_disable_spirv_optimizer{};
+     u8 vk_use_spirv_generator{};

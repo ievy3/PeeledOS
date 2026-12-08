@@ -1,0 +1,385 @@
+--- a/src/video_core/gl_timeline.h
++++ b/src/video_core/gl_timeline.h
+@@ -33,6 +33,7 @@
+ #include <chrono>
+ #include <cstdio>
+ #include <cstdlib>
++#include <ctime>
+ #include <memory>
+ #include <string>
+ #include <thread>
+@@ -105,6 +106,19 @@
+ enum Kind : u32 { KCmdList, KOtherCmd, KSwap, KPresent, KCall, KindCount };
+ inline constexpr std::size_t REASONS = 24; ///< >= GPU::WaitReason::Count
+ 
++/// cand9: sub-spans of RasterizerOpenGL::Draw
++enum DrawSpan : u32 {
++    DSurf,   ///< surface lookup / validation: framebuffer surfaces + texture surfaces (res_cache)
++    DTex,    ///< texture bind / sampler setup (SyncTextureUnits except the lookups)
++    DShader, ///< shader selection: fragment config hash + program lookup, ApplyTo (program bind)
++    DUni,    ///< uniform / UBO / LUT updates (UploadUniforms, LUT upload, direct FS uniforms)
++    DVtx,    ///< vertex setup: index copy, range analysis, buffer map + copy, attribute pointers
++    DGl,     ///< the glDraw* call itself (submission time on the thread that runs Draw)
++    DApply,  ///< the OpenGLState::Apply() calls
++    DOther,  ///< everything else in Draw (register to state sync, viewport/scissor, resolve, clear)
++    DSpanCount
++};
++
+ /// One interval / VBlank. Fields have one writer thread each (named); read by the emulation
+ /// thread when the interval is old enough (3 VBlanks), so relaxed atomics.
+ struct Rec {
+@@ -133,6 +147,12 @@
+     std::atomic<u32> dec_n{};
+     std::atomic<s64> gl_first{}, gl_last{}, gl_ns{}; ///< Draw() calls on the decoder thread
+     std::atomic<u32> gl_draws{};
++    // cand9: sub-spans of Draw() (sums of ns and counts), see DrawSpan
++    std::atomic<s64> d_ns[DSpanCount]{};
++    std::atomic<u32> d_n[DSpanCount]{};
++    std::atomic<u32> d_draws{};
++    std::atomic<s64> d_pre_ns{};  ///< vertex + geometry shader selection in AccelerateDrawBatch (outside Draw())
++    std::atomic<u32> d_pre_n{};
+     std::atomic<s64> cmp_arrival{}, cmp_start{}, cmp_end{}; ///< the present item of interval k
+     std::atomic<s64> cmp_sync_ns{};  ///< glFenceSync + flush at the end of the compose (a glthread drain)
+ };
+@@ -164,7 +184,9 @@
+                            "emu_busy_ms,arr_first_ms,arr_last_ms,n_cmdlist,n_other,dec_busy_ms,"
+                            "dec_starved_ms,dec_lag_ms,gl_draws,gl_ms,gl_first_ms,gl_last_ms,"
+                            "dec_first_rel_vb_ms,cmds_done_rel_vb_ms,cmp_start_rel_vb_ms,"
+-                           "cmp_end_rel_vb_ms,cmp_sync_ms,wfp_slack_ms,pc_copy_swap_ms,u_rel_ms,pcmds_end_rel_ms,pcmp_end_rel_ms,reason_top\n",
++                           "cmp_end_rel_vb_ms,cmp_sync_ms,wfp_slack_ms,pc_copy_swap_ms,u_rel_ms,pcmds_end_rel_ms,pcmp_end_rel_ms,reason_top,"
++                           "n_draws,d_surf_us,d_surf_n,d_tex_us,d_tex_n,d_shader_us,d_shader_n,d_uni_us,d_uni_n,"
++                           "d_vtx_us,d_vtx_n,d_gl_us,d_gl_n,d_apply_us,d_apply_n,d_other_us,d_vspre_us,d_vspre_n\n",
+                            st.csv);
+             }
+         }
+@@ -184,6 +206,9 @@
+         for (auto& x : r.arr_n) x = 0;
+         r.dec_start_first = 0; r.dec_end_last = 0; r.dec_busy = 0; r.dec_starved = 0; r.dec_lag = 0;
+         r.dec_n = 0; r.gl_first = 0; r.gl_last = 0; r.gl_ns = 0; r.gl_draws = 0; r.cmp_arrival = 0;
++        for (auto& x : r.d_ns) x = 0;
++        for (auto& x : r.d_n) x = 0;
++        r.d_draws = 0; r.d_pre_ns = 0; r.d_pre_n = 0;
+         r.cmp_start = 0; r.cmp_end = 0; r.cmp_sync_ns = 0;
+         r.interval.store(k, std::memory_order_relaxed);
+     }
+@@ -237,20 +262,85 @@
+     st.dec_prev_end.store(end, std::memory_order_relaxed);
+ }
+ 
++/// cand9: per-draw accumulator for the sub-spans of Draw(). Only the thread that runs Draw()
++/// touches it (Draw is never re-entered), so plain integers. `active` is true only between the
++/// DrawScope constructor and destructor and only with PEEL_TIMELINE=1; every mark is therefore
++/// one load + one predictable branch when the probe is off.
++struct DrawAcc {
++    bool active{};
++    s64 last{};
++    s64 ns[DSpanCount]{};
++    u32 n[DSpanCount]{};
++};
++inline DrawAcc g_acc{};
++
++/// Cheap monotonic clock (vDSO clock_gettime), ns
++inline s64 RawNs() {
++    timespec ts;
++    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
++    return static_cast<s64>(ts.tv_sec) * 1000000000 + ts.tv_nsec;
++}
++/// Charge the time since the previous mark to span `sp`
++[[gnu::noinline]] inline void DrawMarkSlow(u32 sp) {
++    DrawAcc& a = g_acc;
++    const s64 t = RawNs();
++    a.ns[sp] += t - a.last;
++    a.n[sp]++;
++    a.last = t;
++}
++inline void DrawMark(u32 sp) {
++    if (g_acc.active) [[unlikely]] {
++        DrawMarkSlow(sp);
++    }
++}
++
+ /// Rasterizer Draw() on the decoder thread
+ struct DrawScope {
+     s64 start{};
+     DrawScope() {
+-        if (Enabled()) start = Now();
++        if (Enabled()) {
++            start = Now();
++            DrawAcc& a = g_acc;
++            for (u32 i = 0; i < DSpanCount; i++) {
++                a.ns[i] = 0;
++                a.n[i] = 0;
++            }
++            a.last = RawNs();
++            a.active = true;
++        }
+     }
+     ~DrawScope() {
+         if (start != 0) {
++            DrawAcc& a = g_acc;
++            DrawMarkSlow(DOther); // the rest of Draw(): charged to "other"
++            a.n[DOther] = 0;
++            a.active = false;
+             const s64 end = Now();
+             Rec& r = R(S().dec_interval.load(std::memory_order_relaxed));
+             Min(r.gl_first, start);
+             Max(r.gl_last, end);
+             Add(r.gl_ns, end - start);
+             r.gl_draws.fetch_add(1, std::memory_order_relaxed);
++            for (u32 i = 0; i < DSpanCount; i++) {
++                Add(r.d_ns[i], a.ns[i]);
++                r.d_n[i].fetch_add(a.n[i], std::memory_order_relaxed);
++            }
++            r.d_draws.fetch_add(1, std::memory_order_relaxed);
++        }
++    }
++};
++
++/// cand9: AccelerateDrawBatch, vertex + geometry shader selection (before Draw() is entered)
++struct PreShaderScope {
++    s64 t0{};
++    PreShaderScope() {
++        if (Enabled()) t0 = RawNs();
++    }
++    ~PreShaderScope() {
++        if (t0 != 0) {
++            Rec& r = R(S().dec_interval.load(std::memory_order_relaxed));
++            Add(r.d_pre_ns, RawNs() - t0);
++            r.d_pre_n.fetch_add(1, std::memory_order_relaxed);
+         }
+     }
+ };
+@@ -347,6 +437,7 @@
+             continue;
+         }
+         auto ms = [](s64 ns) { return static_cast<double>(ns) / 1e6; };
++        auto us = [](s64 ns) { return static_cast<double>(ns) / 1e3; };
+         const double period = ms(vb - vb_prev);
+         // waits in VB(j) (emulation thread): gate A, gate B, and inside interval j gate C
+         // (VB(j-1)'s callback runs after its timestamp, so its gate waits are inside this period)
+@@ -414,7 +505,8 @@
+             const s64 pcs = prev.cmp_end.load();
+             std::fprintf(st.csv,
+                          "%llu,%.3f,%.3f,%u,%.3f,%u,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%.3f,%.3f,%.3f,%u,%.3f,%.3f,"
+-                         "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s\n",
++                         "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s,"
++                         "%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%.1f,%u\n",
+                          static_cast<unsigned long long>(j), period, wfp, prev.wfp_slack.load(), pcw,
+                          fl, wi, r.wi_n.load(), busy,
+                          r.arr_first.load() ? ms(r.arr_first.load() - vb_prev) : -1.0,
+@@ -431,7 +523,13 @@
+                          prev.q_present.load() ? ms(prev.q_present.load() - vb_prev) : -1.0,
+                          prev.dec_end_last.load() ? ms(prev.dec_end_last.load() - vb_prev) : -1.0,
+                          prev.cmp_end.load() ? ms(prev.cmp_end.load() - vb_prev) : -1.0,
+-                         reason_names != nullptr && r.wi_reason_ns[top].load() > 0 ? reason_names[top] : "-");
++                         reason_names != nullptr && r.wi_reason_ns[top].load() > 0 ? reason_names[top] : "-",
++                         r.d_draws.load(), us(r.d_ns[DSurf].load()), r.d_n[DSurf].load(),
++                         us(r.d_ns[DTex].load()), r.d_n[DTex].load(), us(r.d_ns[DShader].load()),
++                         r.d_n[DShader].load(), us(r.d_ns[DUni].load()), r.d_n[DUni].load(),
++                         us(r.d_ns[DVtx].load()), r.d_n[DVtx].load(), us(r.d_ns[DGl].load()),
++                         r.d_n[DGl].load(), us(r.d_ns[DApply].load()), r.d_n[DApply].load(),
++                         us(r.d_ns[DOther].load()), us(r.d_pre_ns.load()), r.d_pre_n.load());
+         }
+         (void)next;
+     }
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+@@ -564,7 +564,9 @@
+ 
+     state.draw.vertex_array = hw_vao.handle;
+     state.draw.vertex_buffer = vertex_buffer.GetHandle();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+     state.Apply();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+ 
+     std::array<bool, 16> enable_attributes{};
+     const bool fast = VertexCopyFast();
+@@ -804,12 +806,15 @@
+         }
+     }
+ 
+-    if (!SetupVertexShader()) {
+-        return false;
+-    }
++    {
++        VideoCore::Timeline::PreShaderScope tl_pre_scope;
++        if (!SetupVertexShader()) {
++            return false;
++        }
+ 
+-    if (!SetupGeometryShader()) {
+-        return false;
++        if (!SetupGeometryShader()) {
++            return false;
++        }
+     }
+ 
+     return Draw(true, is_indexed);
+@@ -911,7 +916,9 @@
+     }
+ 
+     state.draw.vertex_buffer = vertex_buffer.GetHandle();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+     state.Apply();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+ 
+     u8* buffer_ptr;
+     GLintptr buffer_offset;
+@@ -920,13 +927,18 @@
+     SetupVertexArray(buffer_ptr, buffer_offset, vertex_array_info.vs_input_index_min,
+                      vertex_array_info.vs_input_index_max);
+     vertex_buffer.Unmap(vertex_array_info.vs_input_size);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+ 
+-    if (!curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip)) {
++    const bool tl_has_program = curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DShader);
++    if (!tl_has_program) {
+         // Its program is still being compiled: this draw is left out
+         return true;
+     }
+     state.Apply();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+     curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DUni);
+ 
+     if (is_indexed) {
+         std::size_t index_buffer_size = regs.pipeline.num_vertices * (index_u16 ? 2 : 1);
+@@ -955,6 +967,7 @@
+         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+         std::memcpy(buffer_ptr, index_data, index_buffer_size);
+         index_buffer.Unmap(index_buffer_size);
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+ 
+         glDrawRangeElementsBaseVertex(primitive_mode, vertex_array_info.vs_input_index_min,
+                                       vertex_array_info.vs_input_index_max,
+@@ -962,12 +975,15 @@
+                                       index_u16 ? GL_UNSIGNED_SHORT : GL_UNSIGNED_BYTE,
+                                       reinterpret_cast<const void*>(buffer_offset),
+                                       -static_cast<GLint>(vertex_array_info.vs_input_index_min));
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DGl);
+         if (IndexCheckOn()) [[unlikely]] {
+             CheckIndexRead(index_addr, index_data, static_cast<u32>(index_buffer_size), index_u16,
+                            vertex_array_info);
+         }
+     } else {
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+         glDrawArrays(primitive_mode, 0, regs.pipeline.num_vertices);
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DGl);
+     }
+     return true;
+ }
+@@ -1004,7 +1020,9 @@
+         (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
+          (has_stencil && state.stencil.test_enabled));
+ 
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DOther);
+     const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DSurf);
+     const Framebuffer* framebuffer = fb_helper.Framebuffer();
+     if (!framebuffer->color_id && framebuffer->shadow_rendering) {
+         return true;
+@@ -1099,8 +1117,11 @@
+     }
+ 
+     // Sync and bind the texture surfaces
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DOther);
+     SyncTextureUnits(framebuffer);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DTex);
+     state.Apply();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+ 
+     if (PassStats::mode != 0) [[unlikely]] {
+         const VideoCore::SurfaceId target_id =
+@@ -1115,7 +1136,9 @@
+     }
+ 
+     // Sync and bind the shader
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DOther);
+     curr_shader_manager->UseFragmentShader(regs, user_config);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DShader);
+ 
+     // Sync the LUTs within the texture buffer
+     SyncAndUploadLUTs();
+@@ -1123,6 +1146,7 @@
+ 
+     // Sync the uniform data
+     UploadUniforms(accelerate);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DUni);
+ 
+     // Draw the vertex batch
+     bool succeeded = true;
+@@ -1135,8 +1159,11 @@
+         curr_shader_manager->UseTrivialGeometryShader();
+         // (Without its program, which is still being compiled, the batch is left out)
+         const bool has_program = curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip);
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DShader);
+         state.Apply();
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+         if (has_program) curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DUni);
+ 
+         std::size_t max_vertices = 3 * (VERTEX_BUFFER_SIZE / (3 * sizeof(HardwareVertex)));
+         for (std::size_t base_vertex = has_program ? 0 : vertex_batch.size();
+@@ -1148,9 +1175,11 @@
+             const auto [vbo, offset, _] = vertex_buffer.Map(vertex_size, sizeof(HardwareVertex));
+             std::memcpy(vbo, vertex_batch.data() + base_vertex, vertex_size);
+             vertex_buffer.Unmap(vertex_size);
++            VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+ 
+             glDrawArrays(GL_TRIANGLES, static_cast<GLint>(offset / sizeof(HardwareVertex)),
+                          static_cast<GLsizei>(vertices));
++            VideoCore::Timeline::DrawMark(VideoCore::Timeline::DGl);
+         }
+     }
+ 
+@@ -1235,7 +1264,9 @@
+         if (texture_index == 0) {
+             switch (texture.config.type.Value()) {
+             case TextureType::Shadow2D: {
++                VideoCore::Timeline::DrawMark(VideoCore::Timeline::DTex);
+                 Surface& surface = res_cache.GetTextureSurface(texture);
++                VideoCore::Timeline::DrawMark(VideoCore::Timeline::DSurf);
+                 surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+                 state.image_shadow_texture_px = surface.Handle();
+                 continue;
+@@ -1258,7 +1289,9 @@
+         state.texture_units[texture_index].sampler = sampler.Handle();
+ 
+         // Bind the texture provided by the rasterizer cache
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DTex);
+         Surface& surface = res_cache.GetTextureSurface(texture);
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DSurf);
+         if (!IsFeedbackLoop(texture_index, framebuffer, surface)) {
+             BindMaterial(texture_index, surface);
+             state.texture_units[texture_index].texture_2d = surface.Handle();
+@@ -1283,7 +1316,9 @@
+         const u32 binding = static_cast<u32>(face);
+         info.physical_address = regs.texturing.GetCubePhysicalAddress(face);
+ 
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DTex);
+         VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
++        VideoCore::Timeline::DrawMark(VideoCore::Timeline::DSurf);
+         Surface& surface = res_cache.GetSurface(surface_id);
+         surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
+         state.image_shadow_texture[binding] = surface.Handle();
+@@ -1304,7 +1339,9 @@
+         .format = texture.format,
+     };
+ 
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DTex);
+     Surface& surface = res_cache.GetTextureCube(config);
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DSurf);
+     Sampler& sampler = res_cache.GetSampler(texture.config);
+     state.texture_units[0].target = GL_TEXTURE_CUBE_MAP;
+     state.texture_units[0].texture_2d = surface.Handle();
+@@ -1620,7 +1657,9 @@
+     // glBindBufferRange also changes the generic buffer binding point, so we sync the state
+     // first.
+     state.draw.uniform_buffer = uniform_buffer.GetHandle();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DUni);
+     state.Apply();
++    VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+ 
+     const bool sync_vs_pica = accelerate_draw && pica.vs_setup.uniforms_dirty;
+     if (!sync_vs_pica && !vs_data_dirty && !fs_data_dirty) {

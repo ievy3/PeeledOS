@@ -32,6 +32,16 @@ settings=${BANANA_DATA:-/data/banana}/settings.conf
 menu_language=en
 # Zest frame generation for the top screen: off unless the menu (or the caller) turns it on.
 framegen=${PEEL_TOP_FRAMEGEN:-0}
+# Screen fit: keep the 3DS aspect unless the menu (or the caller) picks another fit (stretch, crop, half).
+screen_fit=${PEEL_SCREEN_FIT:-aspect}
+# 8.2 speed features, on unless settings.conf (or the caller) turns them off. No menu row: edit settings.conf by hand,
+# peel_fs_hoist = off / peel_gpu_overlap = off (no line = on). Only the value 1 turns a feature on.
+#   fs_hoist: the core leaves out the second rounding of already-rounded colours (PEEL_GL_FS_CONFIG_HOIST, own
+#   '-reround' shader cache files). gpu_overlap: Peel Mesa lets the next frame's vertex/tiler job run while the previous
+#   fragment job is still drawing (PAN_JM_OVERLAP, given to the game process only).
+fs_hoist=${PEEL_GL_FS_CONFIG_HOIST:-1}
+gpu_overlap=${PAN_JM_OVERLAP:-1}
+unset PEEL_GL_FS_CONFIG_HOIST PAN_JM_OVERLAP
 if [ -r "$settings" ]; then
     peel_setting() {
         awk -v key="$1" '
@@ -52,10 +62,13 @@ if [ -r "$settings" ]; then
     # The pause menu follows the OS UI, independently of the emulated 3DS language.
     case $(peel_setting language) in ko) menu_language=ko ;; esac
     case $(peel_setting peel_framegen) in on) framegen=1 ;; off) framegen=0 ;; esac
+    case $(peel_setting peel_screen_fit) in aspect|stretch|crop|half) screen_fit=$(peel_setting peel_screen_fit) ;; esac
+    case $(peel_setting peel_fs_hoist) in on) fs_hoist=1 ;; off) fs_hoist=0 ;; esac
+    case $(peel_setting peel_gpu_overlap) in on) gpu_overlap=1 ;; off) gpu_overlap=0 ;; esac
     resolution=$(peel_setting peel_resolution)
     upscaling=$(peel_setting peel_upscaling)
     language=$(peel_setting peel_language)
-    case "$resolution" in 1|1.5|2) ;; *) resolution= ;; esac
+    case "$resolution" in 0.75|1|1.25|1.5|1.75|2) ;; *) resolution= ;; esac
     case "$upscaling" in off|sgsr1|sgsr1_edge) ;; *) upscaling= ;; esac
     case "$language" in
         English|Japanese|French|Spanish|German|Italian|Dutch|Portuguese|Russian|Korean|"Traditional Chinese"|"Simplified Chinese") ;;
@@ -85,7 +98,11 @@ fi
 PEEL_MENU_LANGUAGE=$menu_language
 case "$framegen" in 1) ;; *) framegen=0 ;; esac
 PEEL_TOP_FRAMEGEN=$framegen
-export PEEL_MENU_LANGUAGE PEEL_TOP_FRAMEGEN
+case "$screen_fit" in stretch|crop|half) ;; *) screen_fit=aspect ;; esac
+PEEL_SCREEN_FIT=$screen_fit
+export PEEL_MENU_LANGUAGE PEEL_TOP_FRAMEGEN PEEL_SCREEN_FIT
+case "$fs_hoist" in 1) export PEEL_GL_FS_CONFIG_HOIST=1 ;; esac
+case "$gpu_overlap" in 1) ;; *) gpu_overlap=0 ;; esac
 
 HOME=$state
 XDG_CONFIG_HOME=$state
@@ -128,7 +145,11 @@ if [ -c /dev/zram0 ] || [ -b /dev/zram0 ]; then
 fi
 [ ! -f "$PEEL_LOG" ] || mv -f "$PEEL_LOG" "$state/last.1.log"
 
-"$frontend" "$core" "$1" </dev/null &
+# PAN_JM_OVERLAP goes to the game process only (the subshell becomes Peel by exec, so game_pid is Peel's pid).
+(
+    [ "$gpu_overlap" = 1 ] && export PAN_JM_OVERLAP=1
+    exec "$frontend" "$core" "$1" </dev/null
+) &
 game_pid=$!
 trap 'kill -TERM "$game_pid" 2>/dev/null || :' HUP INT TERM
 # Keep the guard from the tested launcher. A failed read must never kill the game.
