@@ -169,6 +169,13 @@ settings		SGSR 1	SGSR 1
 settings		SGSR 1 with edge direction	SGSR 1 (경계 방향 사용)
 settings		Frame generation	프레임 생성
 settings		Zest fills the repeated frames of 30 fps games with generated in-between pictures on the top screen, for smoother motion. It uses extra GPU time and can slow GPU-heavy games; fast motion and effects may stay unsmoothed. Not used while fast-forwarding. Applies on the next launch.	Zest가 30fps 게임에서 반복되는 프레임 자리에 중간 그림을 만들어 위 화면 움직임을 더 부드럽게 합니다. GPU를 더 써서 GPU 부담이 큰 게임은 느려질 수 있고, 빠른 움직임이나 효과는 부드러워지지 않을 수 있습니다. 빨리 감기 중에는 쓰지 않습니다. 다음 게임 실행부터 적용됩니다.
+settings		Screen fit	화면 맞춤
+settings		How the top screen is fitted. Keep aspect: original shape, black bars above and below. Stretch to fill: no bars, 25% taller. Crop sides: no bars, correct shape, 10% cut from each side. Half-way: thin bars, 3% cut from each side, about 6% taller. The bottom screen never changes. F + L3 cycles while playing. Applies on the next launch.	위 화면을 맞추는 방식입니다. 비율 유지: 원래 모양, 위아래 검은 띠. 화면 늘리기: 띠 없음, 세로로 25% 길어짐. 잘라내기: 띠 없음, 원래 모양, 좌우 10%씩 잘림. 절충: 얇은 띠, 좌우 3%씩 잘림, 세로로 약 6% 길어짐. 아래 화면은 늘 같습니다. 게임 중에는 F + L3로 차례대로 바꿉니다. 다음 게임 실행부터 적용됩니다.
+settings		Keep aspect	비율 유지
+settings		Stretch to fill	화면 늘리기
+settings		Crop sides	잘라내기
+settings		Half-way	절충
+settings		Cycle: keep aspect, stretch, crop, half-way.	비율 유지, 화면 늘리기, 잘라내기, 절충 순서로 바꿉니다.
 settings		3DS language	3DS 본체 언어
 settings		The emulated 3DS system language. Games that support it can use it the next time they launch.	에뮬레이션하는 3DS의 본체 언어입니다. 해당 언어를 지원하는 게임에 다음 실행부터 적용됩니다.
 settings		Use existing Peel setting	기존 Peel 설정 사용

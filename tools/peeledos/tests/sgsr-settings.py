@@ -60,6 +60,18 @@ class SGSRSettings(unittest.TestCase):
         self.assertIn('citra_resolution_factor = "1.5"', text)
         self.assertIn('citra_language_value = "English"', text)
 
+    def test_resolution_steps(self):
+        for step in ("0.75", "1", "1.25", "1.5", "1.75", "2"):
+            with self.subTest(step=step):
+                text = self.launch(f"peel_resolution = {step}\n")
+                self.assertEqual(text.count("citra_resolution_factor ="), 1)
+                self.assertIn(f'citra_resolution_factor = "{step}"', text)
+        # Above 2x and unknown values leave the existing option alone
+        for value in ("2.25", "3", "0.5", "broken"):
+            with self.subTest(value=value):
+                self.assertIn('citra_resolution_factor = "1"',
+                              self.launch(f"peel_resolution = {value}\n"))
+
     def test_sgsr_preserves_bundled_mesa_and_existing_library_path(self):
         text = self.launch('peel_upscaling = sgsr1\n')
         self.assertRegex(text, r'(?m)^MESA=.*/runtime/mesa:/existing-test-lib$')

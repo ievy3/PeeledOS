@@ -1,0 +1,635 @@
+--- a/src/video_core/gl_timeline.h
++++ b/src/video_core/gl_timeline.h
+@@ -119,6 +119,46 @@
+     DSpanCount
+ };
+ 
++/// cand10: sub-spans INSIDE d_uni / d_vtx / d_surf. They partition their parent: every parent mark
++/// charges what the sub laps have not claimed since the previous mark of any kind to the parent's
++/// "rest" sub-span, so (sum of the parent's subs) == (parent) up to clock overhead.
++enum SubSpan : u32 {
++    SuLut,      ///< d_uni: lighting / fog / proctex LUT conversion and write (SyncAndUploadLUTs*)
++    SuUboCopy,  ///< d_uni: memcpy of the uniform blocks into the ring (and VSPicaUniformData::SetFromRegs)
++    SuUboGl,    ///< d_uni: uniform ring Map / Unmap and glBindBufferRange
++    SuDfs,      ///< d_uni: UploadDirectFSUniforms (glProgramUniform4uiv)
++    SuUniRest,  ///< d_uni: the rest (dirty tests, early outs, mark overhead)
++    SvIdx,      ///< d_vtx: index copy out of guest memory (FlushRegion + GpuRead + memcpy to scratch)
++    SvAnalyze,  ///< d_vtx: AnalyzeVertexArray (lowest / highest vertex)
++    SvMap,      ///< d_vtx: vertex / index ring Map and Unmap
++    SvVcopy,    ///< d_vtx: guest vertex data copy into the ring (FlushRegion + GpuRead + memcpy)
++    SvAttr,     ///< d_vtx: attribute pointers, enable / disable, default attributes
++    SvIcopy,    ///< d_vtx: memcpy of the indices into the index ring
++    SvRest,     ///< d_vtx: the rest
++    SsLookup,   ///< d_surf: FindMatch / create / param setup (anything that is not validation or rest)
++    SsValidate, ///< d_surf: ValidateSurface (upload / blit / reinterpret of the surface contents)
++    SsRest,     ///< d_surf: the rest: memo hits, RefreshFramebuffer, rects
++    SubCount
++};
++/// cand10: event counters of a draw (summed per interval)
++enum DrawCounter : u32 {
++    CLutN,     ///< LUT tables converted and written (lighting slots + fog + proctex tables)
++    CUboMapN,  ///< UploadUniforms calls that mapped the uniform ring
++    CFsBlkN,   ///< FS block copy + bind
++    CVsBlkN,   ///< VS block copy + bind
++    CVsPicaN,  ///< VS pica block copy + bind
++    CFsSkipN,  ///< draws whose FS block was dirty with direct FS uniforms on (skipped in mode 1, would-skip in mode 2)
++    CVBytes,   ///< vertex bytes reserved in the ring
++    CIBytes,   ///< index bytes copied into the index ring
++    CAttrN,    ///< glVertexAttribPointer calls
++    CValN,     ///< ValidateSurface calls reached from GetSurface / GetSurfaceSubRect / targets
++    CMemoHit,  ///< texture lookup memo hits
++    CMemoMiss, ///< texture lookup memo misses (full lookup)
++    CTgtHit,   ///< render target memo hits
++    CTgtMiss,  ///< render target memo misses
++    CntCount
++};
++
+ /// One interval / VBlank. Fields have one writer thread each (named); read by the emulation
+ /// thread when the interval is old enough (3 VBlanks), so relaxed atomics.
+ struct Rec {
+@@ -153,6 +193,9 @@
+     std::atomic<u32> d_draws{};
+     std::atomic<s64> d_pre_ns{};  ///< vertex + geometry shader selection in AccelerateDrawBatch (outside Draw())
+     std::atomic<u32> d_pre_n{};
++    // cand10: sub-spans (ns) and counters of Draw()
++    std::atomic<s64> d_sub_ns[SubCount]{};
++    std::atomic<u64> d_cnt[CntCount]{};
+     std::atomic<s64> cmp_arrival{}, cmp_start{}, cmp_end{}; ///< the present item of interval k
+     std::atomic<s64> cmp_sync_ns{};  ///< glFenceSync + flush at the end of the compose (a glthread drain)
+ };
+@@ -186,7 +229,12 @@
+                            "dec_first_rel_vb_ms,cmds_done_rel_vb_ms,cmp_start_rel_vb_ms,"
+                            "cmp_end_rel_vb_ms,cmp_sync_ms,wfp_slack_ms,pc_copy_swap_ms,u_rel_ms,pcmds_end_rel_ms,pcmp_end_rel_ms,reason_top,"
+                            "n_draws,d_surf_us,d_surf_n,d_tex_us,d_tex_n,d_shader_us,d_shader_n,d_uni_us,d_uni_n,"
+-                           "d_vtx_us,d_vtx_n,d_gl_us,d_gl_n,d_apply_us,d_apply_n,d_other_us,d_vspre_us,d_vspre_n\n",
++                           "d_vtx_us,d_vtx_n,d_gl_us,d_gl_n,d_apply_us,d_apply_n,d_other_us,d_vspre_us,d_vspre_n,"
++                           "du_lut_us,du_ubo_copy_us,du_ubo_gl_us,du_dfs_us,du_rest_us,"
++                           "dv_idx_us,dv_analyze_us,dv_map_us,dv_vcopy_us,dv_attr_us,dv_icopy_us,dv_rest_us,"
++                           "ds_lookup_us,ds_validate_us,ds_rest_us,"
++                           "c_lut_n,c_ubo_map_n,c_fs_blk_n,c_vs_blk_n,c_vspica_blk_n,c_fs_skip_n,c_vbytes,c_ibytes,"
++                           "c_attr_n,c_validate_n,c_memo_hit,c_memo_miss,c_tgt_hit,c_tgt_miss\n",
+                            st.csv);
+             }
+         }
+@@ -209,6 +257,8 @@
+         for (auto& x : r.d_ns) x = 0;
+         for (auto& x : r.d_n) x = 0;
+         r.d_draws = 0; r.d_pre_ns = 0; r.d_pre_n = 0;
++        for (auto& x : r.d_sub_ns) x = 0;
++        for (auto& x : r.d_cnt) x = 0;
+         r.cmp_start = 0; r.cmp_end = 0; r.cmp_sync_ns = 0;
+         r.interval.store(k, std::memory_order_relaxed);
+     }
+@@ -271,6 +321,9 @@
+     s64 last{};
+     s64 ns[DSpanCount]{};
+     u32 n[DSpanCount]{};
++    s64 sub_last{};            ///< cand10: time of the last mark or sub lap
++    s64 sub_ns[SubCount]{};
++    u64 cnt[CntCount]{};
+ };
+ inline DrawAcc g_acc{};
+ 
+@@ -287,6 +340,33 @@
+     a.ns[sp] += t - a.last;
+     a.n[sp]++;
+     a.last = t;
++    // cand10: whatever the sub laps have not claimed since the previous mark or lap
++    if (sp == DUni) {
++        a.sub_ns[SuUniRest] += t - a.sub_last;
++    } else if (sp == DVtx) {
++        a.sub_ns[SvRest] += t - a.sub_last;
++    } else if (sp == DSurf) {
++        a.sub_ns[SsRest] += t - a.sub_last;
++    }
++    a.sub_last = t;
++}
++/// cand10: charge the time since the previous mark or sub lap to sub-span `sp`
++[[gnu::noinline]] inline void SubLapSlow(u32 sp) {
++    DrawAcc& a = g_acc;
++    const s64 t = RawNs();
++    a.sub_ns[sp] += t - a.sub_last;
++    a.sub_last = t;
++}
++inline void SubLap(u32 sp) {
++    if (g_acc.active) [[unlikely]] {
++        SubLapSlow(sp);
++    }
++}
++/// cand10: count an event
++inline void SubCountAdd(u32 c, u64 n = 1) {
++    if (g_acc.active) [[unlikely]] {
++        g_acc.cnt[c] += n;
++    }
+ }
+ inline void DrawMark(u32 sp) {
+     if (g_acc.active) [[unlikely]] {
+@@ -305,7 +385,14 @@
+                 a.ns[i] = 0;
+                 a.n[i] = 0;
+             }
++            for (u32 i = 0; i < SubCount; i++) {
++                a.sub_ns[i] = 0;
++            }
++            for (u32 i = 0; i < CntCount; i++) {
++                a.cnt[i] = 0;
++            }
+             a.last = RawNs();
++            a.sub_last = a.last;
+             a.active = true;
+         }
+     }
+@@ -326,6 +413,12 @@
+                 r.d_n[i].fetch_add(a.n[i], std::memory_order_relaxed);
+             }
+             r.d_draws.fetch_add(1, std::memory_order_relaxed);
++            for (u32 i = 0; i < SubCount; i++) {
++                Add(r.d_sub_ns[i], a.sub_ns[i]);
++            }
++            for (u32 i = 0; i < CntCount; i++) {
++                r.d_cnt[i].fetch_add(a.cnt[i], std::memory_order_relaxed);
++            }
+         }
+     }
+ };
+@@ -506,7 +599,7 @@
+             std::fprintf(st.csv,
+                          "%llu,%.3f,%.3f,%u,%.3f,%u,%.3f,%u,%.3f,%.3f,%.3f,%u,%u,%.3f,%.3f,%.3f,%u,%.3f,%.3f,"
+                          "%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%s,"
+-                         "%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%.1f,%u\n",
++                         "%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%u,%.1f,%.1f,%u",
+                          static_cast<unsigned long long>(j), period, wfp, prev.wfp_slack.load(), pcw,
+                          fl, wi, r.wi_n.load(), busy,
+                          r.arr_first.load() ? ms(r.arr_first.load() - vb_prev) : -1.0,
+@@ -530,6 +623,13 @@
+                          us(r.d_ns[DVtx].load()), r.d_n[DVtx].load(), us(r.d_ns[DGl].load()),
+                          r.d_n[DGl].load(), us(r.d_ns[DApply].load()), r.d_n[DApply].load(),
+                          us(r.d_ns[DOther].load()), us(r.d_pre_ns.load()), r.d_pre_n.load());
++            // cand10 columns (appended; the ones above are unchanged)
++            for (std::size_t i = 0; i < SuUniRest + 1; i++) std::fprintf(st.csv, ",%.1f", us(r.d_sub_ns[i].load()));
++            for (std::size_t i = SvIdx; i < SvRest + 1; i++) std::fprintf(st.csv, ",%.1f", us(r.d_sub_ns[i].load()));
++            for (std::size_t i = SsLookup; i < SsRest + 1; i++) std::fprintf(st.csv, ",%.1f", us(r.d_sub_ns[i].load()));
++            for (std::size_t i = 0; i < CntCount; i++)
++                std::fprintf(st.csv, ",%llu", static_cast<unsigned long long>(r.d_cnt[i].load()));
++            std::fputc('\n', st.csv);
+         }
+         (void)next;
+     }
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+@@ -21,6 +21,7 @@
+ #include "video_core/gpu.h"
+ #include "video_core/pica/pica_core.h"
+ #include "video_core/renderer_opengl/gl_pass_stats.h"
++#include "video_core/renderer_opengl/gl_peel_switches.h"
+ #include "video_core/renderer_opengl/gl_present_skip.h"
+ #include "video_core/renderer_opengl/gl_rasterizer.h"
+ #include "video_core/renderer_opengl/pica_to_gl.h"
+@@ -97,6 +98,16 @@
+     return on;
+ }
+ 
++/// PEEL_GL_FS_UBO_SKIP bookkeeping (summary line every 300 frames in last.log)
++struct FsUboStats {
++    u64 calls{};         ///< UploadUniforms calls (after the first Apply)
++    u64 fs_dirty{};      ///< ... with the FS block dirty and direct FS uniforms on
++    u64 fs_only{};       ///< ... where nothing else needed the ring (mode 1: no Map at all)
++    u64 mapped{};        ///< ... that mapped the ring
++    u32 report_at{};     ///< frame_number / 300 of the last report
++};
++FsUboStats g_fs_ubo;
++
+ GLenum MakePrimitiveMode(Pica::PipelineRegs::TriangleTopology topology) {
+     switch (topology) {
+     case Pica::PipelineRegs::TriangleTopology::Shader:
+@@ -692,6 +703,7 @@
+             } else {
+                 std::memset(array_ptr, 0, data_size);
+             }
++            VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
+         }
+ 
+         u32 offset = 0;
+@@ -708,6 +720,7 @@
+                     GLsizei stride = loader.byte_count;
+                     glVertexAttribPointer(input_reg, size, type, GL_FALSE, stride,
+                                           reinterpret_cast<GLvoid*>(attribute_base + offset));
++                    VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CAttrN);
+                     enable_attributes[input_reg] = true;
+ 
+                     offset += vertex_attributes.GetStride(attribute_index);
+@@ -720,6 +733,7 @@
+             }
+         }
+ 
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SvAttr);
+         if (!copy_done) {
+             res_cache.FlushRegion(data_addr, data_size);
+             // Through GpuRead, as AnalyzeVertexArray reads the indices: for a page the game keeps
+@@ -730,6 +744,7 @@
+             } else {
+                 std::memset(array_ptr, 0, data_size);
+             }
++            VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
+         }
+ 
+         array_ptr += data_size;
+@@ -761,6 +776,7 @@
+             }
+         }
+     }
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SvAttr);
+ }
+ 
+ bool RasterizerOpenGL::SetupVertexShader() {
+@@ -902,7 +918,9 @@
+         std::memcpy(copy, src, index_bytes);
+         scratch = copy;
+     }
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SvIdx);
+     const auto vertex_array_info = AnalyzeVertexArray(is_indexed, 1, scratch);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SvAnalyze);
+ 
+     if (vertex_array_info.Invalid()) {
+         // Do not draw anything if the vertex array is invalid.
+@@ -924,9 +942,12 @@
+     GLintptr buffer_offset;
+     std::tie(buffer_ptr, buffer_offset, std::ignore) =
+         vertex_buffer.Map(vertex_array_info.vs_input_size, 4);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SvMap);
++    VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CVBytes, vertex_array_info.vs_input_size);
+     SetupVertexArray(buffer_ptr, buffer_offset, vertex_array_info.vs_input_index_min,
+                      vertex_array_info.vs_input_index_max);
+     vertex_buffer.Unmap(vertex_array_info.vs_input_size);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SvMap);
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+ 
+     const bool tl_has_program = curr_shader_manager->ApplyTo(state, accurate_mul, draw_may_skip);
+@@ -938,6 +959,7 @@
+     state.Apply();
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+     curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SuDfs);
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DUni);
+ 
+     if (is_indexed) {
+@@ -965,8 +987,12 @@
+             }
+         }
+         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SvMap);
+         std::memcpy(buffer_ptr, index_data, index_buffer_size);
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SvIcopy);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CIBytes, index_buffer_size);
+         index_buffer.Unmap(index_buffer_size);
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SvMap);
+         VideoCore::Timeline::DrawMark(VideoCore::Timeline::DVtx);
+ 
+         glDrawRangeElementsBaseVertex(primitive_mode, vertex_array_info.vs_input_index_min,
+@@ -1163,6 +1189,7 @@
+         state.Apply();
+         VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+         if (has_program) curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SuDfs);
+         VideoCore::Timeline::DrawMark(VideoCore::Timeline::DUni);
+ 
+         std::size_t max_vertices = 3 * (VERTEX_BUFFER_SIZE / (3 * sizeof(HardwareVertex)));
+@@ -1563,6 +1590,7 @@
+             static_cast<int>((offset + bytes_used) / sizeof(Common::Vec2f));
+         fs_data_dirty = true;
+         bytes_used += source_lut.size() * sizeof(Common::Vec2f);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CLutN);
+     }
+ 
+     // Sync the fog lut
+@@ -1575,9 +1603,11 @@
+         fs_data_dirty = true;
+         bytes_used += pica.fog.lut.size() * sizeof(Common::Vec2f);
+         pica.fog.lut_dirty = false;
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CLutN);
+     }
+ 
+     texture_lf_buffer.Unmap(bytes_used);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SuLut);
+ }
+ 
+ void RasterizerOpenGL::SyncAndUploadLUTs() {
+@@ -1607,6 +1637,7 @@
+         lut_offset = static_cast<int>((offset + bytes_used) / sizeof(Common::Vec2f));
+         fs_data_dirty = true;
+         bytes_used += lut.size() * sizeof(Common::Vec2f);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CLutN);
+     };
+ 
+     // Sync the proctex noise lut
+@@ -1634,6 +1665,7 @@
+             static_cast<int>((offset + bytes_used) / sizeof(Common::Vec4f));
+         fs_data_dirty = true;
+         bytes_used += pica.proctex.color_table.size() * sizeof(Common::Vec4f);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CLutN);
+     }
+ 
+     // Sync the proctex difference lut
+@@ -1646,11 +1678,13 @@
+             static_cast<int>((offset + bytes_used) / sizeof(Common::Vec4f));
+         fs_data_dirty = true;
+         bytes_used += pica.proctex.color_diff_table.size() * sizeof(Common::Vec4f);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CLutN);
+     }
+ 
+     pica.proctex.table_dirty = 0;
+ 
+     texture_buffer.Unmap(bytes_used);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SuLut);
+ }
+ 
+ void RasterizerOpenGL::UploadUniforms(bool accelerate_draw) {
+@@ -1662,29 +1696,71 @@
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+ 
+     const bool sync_vs_pica = accelerate_draw && pica.vs_setup.uniforms_dirty;
+-    if (!sync_vs_pica && !vs_data_dirty && !fs_data_dirty) {
++
++    // PEEL_GL_FS_UBO_SKIP (1: skip, 2: only count and check): with direct FS uniforms no program
++    // reads the FSData block, so it is neither copied nor bound, and a draw that only dirtied FS
++    // state does not map the ring at all. fs_data_dirty is then left set (nothing reads it).
++    const int skip_mode = PeelSwitch::FsUboSkip();
++    const bool direct_fs = skip_mode != 0 && curr_shader_manager->DirectFSUniformsOn();
++    const bool skip_fs = skip_mode == 1 && direct_fs;
++    if (skip_mode != 0) [[unlikely]] {
++        FsUboStats& st = g_fs_ubo;
++        st.calls++;
++        if (direct_fs && fs_data_dirty) {
++            st.fs_dirty++;
++            VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CFsSkipN);
++            if (!sync_vs_pica && !vs_data_dirty) {
++                st.fs_only++;
++            }
++        }
++        if (frame_number / 300 != st.report_at) {
++            st.report_at = frame_number / 300;
++            u32 programs = 0, with_block = 0;
++            ShaderProgramManager::FsBlockCheckCounts(programs, with_block);
++            LOG_INFO(Render_OpenGL,
++                     "FS_UBO_SKIP mode {} direct_fs {}: {} uniform uploads, FS block dirty in {}, "
++                     "only the FS block dirty in {} (no Map in mode 1), ring mapped {}, programs "
++                     "checked {} with fs_data block {}",
++                     skip_mode, direct_fs, st.calls, st.fs_dirty, st.fs_only, st.mapped, programs,
++                     with_block);
++            st = FsUboStats{};
++            st.report_at = frame_number / 300;
++        }
++    }
++    if (!PeelSwitch::UniformMapNeeded(sync_vs_pica, vs_data_dirty, fs_data_dirty, skip_fs)) {
+         return;
+     }
+ 
+-    std::size_t uniform_size =
+-        uniform_size_aligned_vs_pica + uniform_size_aligned_vs + uniform_size_aligned_fs;
++    std::size_t uniform_size = PeelSwitch::UniformReserve(
++        uniform_size_aligned_vs_pica, uniform_size_aligned_vs, uniform_size_aligned_fs, skip_fs);
+     std::size_t used_bytes = 0;
+ 
+     const auto [uniforms, offset, invalidate] =
+         uniform_buffer.Map(uniform_size, uniform_buffer_alignment);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboGl);
++    VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CUboMapN);
++    if (skip_mode != 0) [[unlikely]] {
++        g_fs_ubo.mapped++;
++    }
+ 
+     if (vs_data_dirty || invalidate) {
+         std::memcpy(uniforms + used_bytes, &vs_data, sizeof(vs_data));
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboCopy);
+         glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSData, uniform_buffer.GetHandle(),
+                           offset + used_bytes, sizeof(vs_data));
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboGl);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CVsBlkN);
+         vs_data_dirty = false;
+         used_bytes += uniform_size_aligned_vs;
+     }
+ 
+-    if (fs_data_dirty || invalidate) {
++    if (PeelSwitch::CopyFsBlock(fs_data_dirty, invalidate, skip_fs)) {
+         std::memcpy(uniforms + used_bytes, &fs_data, sizeof(fs_data));
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboCopy);
+         glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::FSData, uniform_buffer.GetHandle(),
+                           offset + used_bytes, sizeof(fs_data));
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboGl);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CFsBlkN);
+         fs_data_dirty = false;
+         used_bytes += uniform_size_aligned_fs;
+     }
+@@ -1693,13 +1769,17 @@
+         VSPicaUniformData vs_uniforms;
+         vs_uniforms.SetFromRegs(pica.vs_setup);
+         std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboCopy);
+         glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSPicaData,
+                           uniform_buffer.GetHandle(), offset + used_bytes, sizeof(vs_uniforms));
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboGl);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CVsPicaN);
+         pica.vs_setup.uniforms_dirty = false;
+         used_bytes += uniform_size_aligned_vs_pica;
+     }
+ 
+     uniform_buffer.Unmap(used_bytes);
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboGl);
+ }
+ 
+ bool RasterizerOpenGL::DoIdleWork(bool may_take_long) {
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+@@ -35,6 +35,7 @@
+ #include "video_core/renderer_opengl/gl_resource_manager.h"
+ #include "video_core/renderer_opengl/gl_shader_disk_cache.h"
+ #include "video_core/renderer_opengl/gl_shader_manager.h"
++#include "video_core/renderer_opengl/gl_peel_switches.h"
+ #include "video_core/renderer_opengl/gl_shader_util.h"
+ #include "video_core/renderer_opengl/gl_state.h"
+ #include "video_core/renderer_opengl/gl_vars.h"
+@@ -1818,6 +1819,20 @@
+     return true;
+ }
+ 
++namespace {
++std::atomic<u32> g_fs_block_programs{};
++std::atomic<u32> g_fs_block_hits{};
++} // namespace
++
++bool ShaderProgramManager::DirectFSUniformsOn() const {
++    return impl->profile.gl_direct_fs_uniforms != 0;
++}
++
++void ShaderProgramManager::FsBlockCheckCounts(u32& programs, u32& with_block) {
++    programs = g_fs_block_programs.load();
++    with_block = g_fs_block_hits.load();
++}
++
+ void ShaderProgramManager::UploadDirectFSUniforms(
+     const Pica::Shader::Generator::FSUniformData& data, const OpenGLState& state) {
+     if (!impl->profile.gl_direct_fs_uniforms) return;
+@@ -1834,6 +1849,18 @@
+     auto [found, is_new] = impl->fs_raw_locations.try_emplace(program, -1);
+     if (is_new) {
+         found->second = glGetUniformLocation(program, "peel_fs_raw[0]");
++        if (PeelSwitch::FsUboSkip() == 2) {
++            // PEEL_GL_FS_UBO_SKIP=2: does this program still read the fs_data uniform block?
++            // (GL_INVALID_INDEX: not an active block, so UniformBindings::FSData is never read)
++            g_fs_block_programs.fetch_add(1);
++            if (glGetUniformBlockIndex(program, "fs_data") != GL_INVALID_INDEX) {
++                const u32 n = g_fs_block_hits.fetch_add(1) + 1;
++                if (n <= 20) {
++                    LOG_ERROR(Render_OpenGL,
++                              "FS_UBO_SKIP check: program {} still has the fs_data block", program);
++                }
++            }
++        }
+     }
+     const GLint location = found->second;
+     if (location < 0) return; // A depth-only shader can eliminate the entire block.
+--- a/src/video_core/renderer_opengl/gl_shader_manager.h
++++ b/src/video_core/renderer_opengl/gl_shader_manager.h
+@@ -79,6 +79,12 @@
+     void UploadDirectFSUniforms(const Pica::Shader::Generator::FSUniformData& data,
+                                 const OpenGLState& state);
+ 
++    /// cand10: true when the fragment uniform data is delivered through ordinary uniforms, so no
++    /// program reads the fs_data uniform block (PEEL_GL_FS_UBO_SKIP relies on it)
++    [[nodiscard]] bool DirectFSUniformsOn() const;
++    /// cand10 (PEEL_GL_FS_UBO_SKIP=2): programs looked at, and how many of them still have fs_data
++    static void FsBlockCheckCounts(u32& programs, u32& with_block);
++
+     u64 GetProgramID() const;
+ 
+     /// See VideoCore::RasterizerInterface::DoIdleWork: makes one of the programs that the
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h
+@@ -4,6 +4,7 @@
+ 
+ #pragma once
+ 
++#include "video_core/gl_timeline.h"
+ #include <bit>
+ #include <cstdlib>
+ #include <type_traits>
+@@ -731,9 +732,12 @@
+         surface_id = CreateSurface(params, create_initial_flags);
+         RegisterSurface(surface_id);
+     }
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SsLookup);
+ 
+     if (load_if_create) {
+         ValidateSurface(surface_id, params.addr, params.size);
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SsValidate);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CValN);
+     }
+ 
+     return surface_id;
+@@ -783,7 +787,10 @@
+         // GetSurface will create the new surface and possibly adjust res_scale if necessary
+         surface_id = GetSurface(new_params, match_res_scale, load_if_create, create_initial_flags);
+     } else if (load_if_create) {
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SsLookup);
+         ValidateSurface(surface_id, aligned_params.addr, aligned_params.size);
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SsValidate);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CValN);
+     }
+ 
+     return std::make_pair(surface_id, slot_surfaces[surface_id].GetScaledSubRect(params));
+@@ -807,8 +814,10 @@
+         known.format == static_cast<u32>(info.format) && known.max_level == max_level &&
+         known.shadow_source == info.is_shadow_source && known.set_epoch == surface_set_epoch &&
+         known.validity_epoch == SurfaceBase::validity_epoch) {
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CMemoHit);
+         return slot_surfaces[known.surface_id];
+     }
++    VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CMemoMiss);
+ 
+     const SurfaceId surface_id = GetTextureSurface(info, max_level);
+     // Not a surface made for this one use (a size that is no multiple of eight), nor none
+@@ -1045,9 +1054,11 @@
+             .depth_level = last_target.depth_level,
+             .shadow_rendering = shadow_rendering,
+         };
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CTgtHit);
+         return FramebufferHelper<T>{this, RefreshFramebuffer(found), config.IsFlipped(),
+                                     regs.rasterizer, last_target.fb_rect};
+     }
++    VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CTgtMiss);
+     last_target.valid = false;
+ 
+     SurfaceParams color_params;
+@@ -1132,6 +1143,7 @@
+         fb_rect = depth_rect;
+     }
+ 
++    VideoCore::Timeline::SubLap(VideoCore::Timeline::SsLookup);
+     if (color_id) {
+         // Validation can grow slot_surfaces, reference lifetime should expire after validation
+         Surface& color_surface = slot_surfaces[color_id];
+@@ -1139,6 +1151,8 @@
+         color_surface.flags |= SurfaceFlagBits::RenderTarget;
+         ValidateSurface(color_id, boost::icl::first(color_vp_interval),
+                         boost::icl::length(color_vp_interval));
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SsValidate);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CValN);
+     }
+     if (depth_id) {
+         // Validation can grow slot_surfaces, reference lifetime should expire after validation
+@@ -1147,6 +1161,8 @@
+         depth_surface.flags |= SurfaceFlagBits::RenderTarget;
+         ValidateSurface(depth_id, boost::icl::first(depth_vp_interval),
+                         boost::icl::length(depth_vp_interval), true, !depth_overwritten);
++        VideoCore::Timeline::SubLap(VideoCore::Timeline::SsValidate);
++        VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CValN);
+     }
+ 
+     const FramebufferParams fb_params = {
+--- a/src/video_core/renderer_opengl/gl_peel_switches.h
++++ b/src/video_core/renderer_opengl/gl_peel_switches.h
+@@ -0,0 +1,44 @@
++// cand10: environment switches of the uniform / vertex experiments (default OFF) and the small
++// pure decisions they make, kept free of GL so a PC check can compile them (perf/cand10/scripts/ptest.cpp).
++// Value convention: 1 = on, 2 = on and compare / log (check mode), anything else = off.
++#pragma once
++
++#include <cstddef>
++#include <cstdlib>
++
++namespace OpenGL::PeelSwitch {
++
++inline int ModeOf(const char* name) {
++    const char* v = std::getenv(name);
++    if (v == nullptr) {
++        return 0;
++    }
++    return v[0] == '1' ? 1 : (v[0] == '2' ? 2 : 0);
++}
++
++/// PEEL_GL_FS_UBO_SKIP: the fragment uniform block (UniformBindings::FSData) is not copied into the
++/// uniform ring and not bound while the fragment shaders read their data through ordinary uniforms
++/// (PEEL_GL_DIRECT_FS_UNIFORMS=1, the profile flag), where no program declares that block.
++/// 2: nothing is skipped; it is counted what would be and every program is checked for the block.
++inline int FsUboSkip() {
++    static const int mode = ModeOf("PEEL_GL_FS_UBO_SKIP");
++    return mode;
++}
++
++/// Does UploadUniforms have to map the uniform ring at all?
++constexpr bool UniformMapNeeded(bool sync_vs_pica, bool vs_dirty, bool fs_dirty, bool skip_fs) {
++    return sync_vs_pica || vs_dirty || (fs_dirty && !skip_fs);
++}
++
++/// Bytes UploadUniforms reserves in the ring
++constexpr std::size_t UniformReserve(std::size_t vs_pica, std::size_t vs, std::size_t fs,
++                                     bool skip_fs) {
++    return vs_pica + vs + (skip_fs ? 0 : fs);
++}
++
++/// Is the FS block copied and bound (after the ring was mapped; `invalidate` = ring was recycled)?
++constexpr bool CopyFsBlock(bool fs_dirty, bool invalidate, bool skip_fs) {
++    return !skip_fs && (fs_dirty || invalidate);
++}
++
++} // namespace OpenGL::PeelSwitch

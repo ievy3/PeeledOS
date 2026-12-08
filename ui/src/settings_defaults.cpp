@@ -35,10 +35,11 @@ namespace banana
 		const char* const SHADERS[] = { "off", "lcd", "crt", "sharp", nullptr };
 		const char* const FRONTEND[] = { "auto", "bananafront", "retroarch", nullptr };
 		const char* const NDS[] = { "superdrastic", "bananads", nullptr };
-		const char* const PEEL_RES[] = { "default", "1", "1.5", "2", nullptr };
+		const char* const PEEL_RES[] = { "default", "0.75", "1", "1.25", "1.5", "1.75", "2", nullptr };
 		const char* const PEEL_UPSCALING[] = { "default", "off", "sgsr1", "sgsr1_edge", nullptr };
 		const char* const PEEL_LANG[] = { "default", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish",
 			"Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese", nullptr };
+		const char* const PEEL_FIT[] = { "aspect", "stretch", "crop", "half", nullptr };
 		const char* const PANEL[] = { "panel", "off", nullptr };
 		const char* const PANEL_THEME[] = { "theme", "dark", nullptr };
 		const char* const IDLE[] = { "dim", "off", "on", nullptr };
@@ -111,6 +112,7 @@ namespace banana
 			{ "peel_resolution", "default", ENUM, PEEL_RES, 0, 0, true },
 			{ "peel_upscaling", "default", ENUM, PEEL_UPSCALING, 0, 0, true },
 			{ "peel_framegen", "off", ENUM, ON_OFF, 0, 0, true },
+			{ "peel_screen_fit", "aspect", ENUM, PEEL_FIT, 0, 0, true },
 			{ "peel_language", "default", ENUM, PEEL_LANG, 0, 0, true },
 			{ "share", "off", ENUM, ON_OFF, 0, 0 },
 			{ "share_login", "password", ENUM, LOGIN, 0, 0 },

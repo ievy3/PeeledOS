@@ -1,0 +1,58 @@
+diff -ru a/system/rootfs/usr/libexec/banana/run-peel b/system/rootfs/usr/libexec/banana/run-peel
+--- a/system/rootfs/usr/libexec/banana/run-peel	2026-12-07 20:00:35.384431900 +0900
++++ b/system/rootfs/usr/libexec/banana/run-peel	2026-12-07 20:00:35.790897500 +0900
+@@ -55,7 +55,7 @@
+     resolution=$(peel_setting peel_resolution)
+     upscaling=$(peel_setting peel_upscaling)
+     language=$(peel_setting peel_language)
+-    case "$resolution" in 1|1.5|2) ;; *) resolution= ;; esac
++    case "$resolution" in 0.75|1|1.25|1.5|1.75|2) ;; *) resolution= ;; esac
+     case "$upscaling" in off|sgsr1|sgsr1_edge) ;; *) upscaling= ;; esac
+     case "$language" in
+         English|Japanese|French|Spanish|German|Italian|Dutch|Portuguese|Russian|Korean|"Traditional Chinese"|"Simplified Chinese") ;;
+diff -ru a/tools/peeledos/tests/sgsr-settings.py b/tools/peeledos/tests/sgsr-settings.py
+--- a/tools/peeledos/tests/sgsr-settings.py	2026-12-07 20:00:35.301544500 +0900
++++ b/tools/peeledos/tests/sgsr-settings.py	2026-12-07 20:00:47.547625000 +0900
+@@ -60,6 +60,18 @@
+         self.assertIn('citra_resolution_factor = "1.5"', text)
+         self.assertIn('citra_language_value = "English"', text)
+ 
++    def test_resolution_steps(self):
++        for step in ("0.75", "1", "1.25", "1.5", "1.75", "2"):
++            with self.subTest(step=step):
++                text = self.launch(f"peel_resolution = {step}\n")
++                self.assertEqual(text.count("citra_resolution_factor ="), 1)
++                self.assertIn(f'citra_resolution_factor = "{step}"', text)
++        # Above 2x and unknown values leave the existing option alone
++        for value in ("2.25", "3", "0.5", "broken"):
++            with self.subTest(value=value):
++                self.assertIn('citra_resolution_factor = "1"',
++                              self.launch(f"peel_resolution = {value}\n"))
++
+     def test_sgsr_preserves_bundled_mesa_and_existing_library_path(self):
+         text = self.launch('peel_upscaling = sgsr1\n')
+         self.assertRegex(text, r'(?m)^MESA=.*/runtime/mesa:/existing-test-lib$')
+diff -ru a/ui/src/settings.cpp b/ui/src/settings.cpp
+--- a/ui/src/settings.cpp	2026-12-07 20:00:35.011311000 +0900
++++ b/ui/src/settings.cpp	2026-12-07 20:00:35.789378900 +0900
+@@ -537,7 +537,7 @@
+ 			add(DS_AND_3DS, "nds", N, "Emulator, buttons and other settings for Nintendo DS games.", "", "settings_nds", {}, {}, Item::PAGE);
+ 			add(DS_AND_3DS, "3ds", P3, "Resolution, system language and hotkeys for 3DS games in Peel.", "", "settings_3ds", {}, {}, Item::PAGE);
+ 			add(P3, "3ds", "3D resolution", "The resolution Peel draws at. Higher values can slow games down. Changes apply the next time you launch a game.",
+-				menu, "peel_resolution", { "Use existing Peel setting", "1×", "1.5×", "2×" }, { "default", "1", "1.5", "2" });
++				menu, "peel_resolution", { "Use existing Peel setting", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×" }, { "default", "0.75", "1", "1.25", "1.5", "1.75", "2" });
+ 			add(P3, "3ds", "Screen upscaling", "SGSR enlarges the completed picture to at least 2x output. Use 1x 3D resolution to reduce rendering work. Image quality and speed vary by game. Applies on the next launch.",
+ 				menu, "peel_upscaling", { "Use existing Peel setting", "Off", "SGSR 1", "SGSR 1 with edge direction" }, { "default", "off", "sgsr1", "sgsr1_edge" });
+ 			add(P3, "3ds", "Frame generation", "Zest fills the repeated frames of 30 fps games with generated in-between pictures on the top screen, for smoother motion. It uses extra GPU time and can slow GPU-heavy games; fast motion and effects may stay unsmoothed. Not used while fast-forwarding. Applies on the next launch.",
+diff -ru a/ui/src/settings_defaults.cpp b/ui/src/settings_defaults.cpp
+--- a/ui/src/settings_defaults.cpp	2026-12-07 20:00:35.160158500 +0900
++++ b/ui/src/settings_defaults.cpp	2026-12-07 20:00:35.789887500 +0900
+@@ -35,7 +35,7 @@
+ 		const char* const SHADERS[] = { "off", "lcd", "crt", "sharp", nullptr };
+ 		const char* const FRONTEND[] = { "auto", "bananafront", "retroarch", nullptr };
+ 		const char* const NDS[] = { "superdrastic", "bananads", nullptr };
+-		const char* const PEEL_RES[] = { "default", "1", "1.5", "2", nullptr };
++		const char* const PEEL_RES[] = { "default", "0.75", "1", "1.25", "1.5", "1.75", "2", nullptr };
+ 		const char* const PEEL_UPSCALING[] = { "default", "off", "sgsr1", "sgsr1_edge", nullptr };
+ 		const char* const PEEL_LANG[] = { "default", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish",
+ 			"Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese", nullptr };

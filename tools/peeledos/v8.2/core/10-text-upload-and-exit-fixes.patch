@@ -1,0 +1,185 @@
+--- a/src/core/core.cpp
++++ b/src/core/core.cpp
+@@ -42,6 +42,7 @@
+ #include "core/gdbstub/gdbstub.h"
+ #endif
+ #include "core/global.h"
++#include "core/hle/kernel/hle_ipc.h"
+ #include "core/hle/kernel/ipc_debugger/recorder.h"
+ #include "core/hle/kernel/kernel.h"
+ #include "core/hle/kernel/process.h"
+@@ -948,6 +949,13 @@
+     // Shutdown emulation session
+     is_powered_on = false;
+ 
++    // A RunAsync / RunOnThreadWorker body may still be running on a host thread (e.g. an FS
++    // read during loading). It ends by scheduling a wakeup through the thread's kernel timing,
++    // so let it finish before the services, the kernel and the timing are destroyed.
++    if (!Kernel::WaitForHLEAsyncTasks(std::chrono::seconds(5))) {
++        LOG_CRITICAL(Core, "HLE async task still running after 5 s, shutting down anyway");
++    }
++
+     gpu.reset();
+     if (!is_deserializing) {
+         lle_modules.clear();
+--- a/src/core/hle/kernel/hle_ipc.cpp
++++ b/src/core/hle/kernel/hle_ipc.cpp
+@@ -3,6 +3,8 @@
+ // Refer to the misc/licenses/gplv2.txt file included.
+ 
+ #include <algorithm>
++#include <condition_variable>
++#include <mutex>
+ #include <vector>
+ #include <boost/serialization/assume_abstract.hpp>
+ #include <boost/serialization/shared_ptr.hpp>
+@@ -27,6 +29,29 @@
+ 
+ namespace Kernel {
+ 
++namespace {
++std::mutex hle_async_mutex;
++std::condition_variable hle_async_cv;
++int hle_async_running = 0;
++} // namespace
++
++HLEAsyncTaskToken::HLEAsyncTaskToken() {
++    std::scoped_lock lock{hle_async_mutex};
++    ++hle_async_running;
++}
++
++HLEAsyncTaskToken::~HLEAsyncTaskToken() {
++    std::scoped_lock lock{hle_async_mutex};
++    if (--hle_async_running == 0) {
++        hle_async_cv.notify_all();
++    }
++}
++
++bool WaitForHLEAsyncTasks(std::chrono::milliseconds timeout) {
++    std::unique_lock lock{hle_async_mutex};
++    return hle_async_cv.wait_for(lock, timeout, [] { return hle_async_running == 0; });
++}
++
+ class HLERequestContext::ThreadCallback : public Kernel::WakeupCallback {
+ 
+ public:
+--- a/src/core/hle/kernel/hle_ipc.h
++++ b/src/core/hle/kernel/hle_ipc.h
+@@ -39,6 +39,19 @@
+ class HLERequestContext;
+ class KernelSystem;
+ 
++/// Counts the host threads still running the body of a RunAsync / RunOnThreadWorker call.
++/// The body ends by scheduling a wakeup on the kernel timing, so the kernel must outlive it.
++class HLEAsyncTaskToken {
++public:
++    HLEAsyncTaskToken();
++    ~HLEAsyncTaskToken();
++    HLEAsyncTaskToken(const HLEAsyncTaskToken&) = delete;
++    HLEAsyncTaskToken& operator=(const HLEAsyncTaskToken&) = delete;
++};
++
++/// Waits until no RunAsync / RunOnThreadWorker body is running. Returns false on timeout.
++bool WaitForHLEAsyncTasks(std::chrono::milliseconds timeout);
++
+ /**
+  * Interface implemented by HLE Session handlers.
+  * This can be provided to a ServerSession in order to hook into several relevant events
+@@ -309,10 +322,14 @@
+                 "RunAsync", std::chrono::nanoseconds(-1),
+                 std::make_shared<AsyncWakeUpCallback<ResultFunctor>>(
+                     kernel, result_function,
+-                    std::move(std::async(std::launch::async, [this, async_section] {
+-                        s64 sleep_for = async_section(*this);
+-                        this->thread->WakeAfterDelay(sleep_for, true);
+-                    }))));
++                    std::move(std::async(
++                        std::launch::async,
++                        [this, async_section,
++                         token = std::make_shared<HLEAsyncTaskToken>()]() mutable {
++                            s64 sleep_for = async_section(*this);
++                            this->thread->WakeAfterDelay(sleep_for, true);
++                            token.reset();
++                        }))));
+ 
+         } else {
+             s64 sleep_for = async_section(*this);
+@@ -349,10 +366,13 @@
+             kernel.ReportAsyncState(true);
+ 
+             // We use packaged_task so we can retrieve a std::future to pass to AsyncWakeUpCallback
+-            auto task = std::make_shared<std::packaged_task<void()>>([this, async_section] {
+-                s64 sleep_for = async_section(*this);
+-                this->thread->WakeAfterDelay(sleep_for, true);
+-            });
++            auto task = std::make_shared<std::packaged_task<void()>>(
++                [this, async_section,
++                 token = std::make_shared<HLEAsyncTaskToken>()]() mutable {
++                    s64 sleep_for = async_section(*this);
++                    this->thread->WakeAfterDelay(sleep_for, true);
++                    token.reset();
++                });
+ 
+             auto future = task->get_future();
+ 
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+@@ -633,6 +633,16 @@
+                                  : GL_FALSE;
+ }
+ 
++void RasterizerOpenGL::NoteVertexRead(PAddr addr, u32 size) {
++    // Read when the list is decoded, which with a render thread may be after the game was told
++    // it is done: noted, as the Vulkan renderer and LoadVertices note it, so that its pages are
++    // armed at the next hand-over and a game that writes them again (a buffer of vertices it
++    // fills anew every frame) waits for the decoder once, then has them copied for each list.
++    // Not noted, they were never armed nor copied, and the decoder read what the game had put
++    // there since: Luigi's Mansion 2 lost the text of its bottom screen for good.
++    memory.NoteGpuReference(addr, size, Memory::GpuReference::VertexData);
++}
++
+ void RasterizerOpenGL::SetupVertexArray(u8* array_ptr, GLintptr buffer_offset,
+                                         GLuint vs_input_index_min, GLuint vs_input_index_max) {
+     MICROPROFILE_SCOPE(OpenGL_VAO);
+@@ -678,7 +688,8 @@
+                 // Nothing points into it: what is in the chunk there is never read
+                 st.unreferenced++;
+                 st.unreferenced_bytes += data_size;
+-            } else if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
++            } else if (const u8* const src = (NoteVertexRead(data_addr, data_size),
++                                               memory.GpuRead(data_addr, data_size))) [[likely]] {
+                 VertexCopyEntry* entry = nullptr;
+                 if (st.paused_for != 0) {
+                     st.paused_for--;
+@@ -805,6 +816,7 @@
+             // Through GpuRead, as AnalyzeVertexArray reads the indices: for a page the game keeps
+             // writing, from the copy that came with the command (the game may have written the
+             // page again since the hand-over), else the memory itself, as before (no copy then)
++            NoteVertexRead(data_addr, data_size);
+             if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
+                 RingCopy(array_ptr, src, data_size);
+             } else {
+@@ -973,6 +985,11 @@
+     // was read twice, with the vertex data and the shader wait in between: where the game
+     // wrote the page in that time, the range and the uploaded indices did not belong together.)
+     const u8* scratch = nullptr;
++    if (is_indexed && index_bytes != 0) {
++        // (As the vertices are, see NoteVertexRead)
++        memory.NoteGpuReference(index_addr, static_cast<u32>(index_bytes),
++                                Memory::GpuReference::IndexData);
++    }
+     if (is_indexed && index_bytes != 0 && index_bytes <= INDEX_BUFFER_SIZE && IndexSingleRead()) {
+         FlushRegion(index_addr, static_cast<u32>(index_bytes));
+         const u8* const src = memory.GpuRead(index_addr, static_cast<u32>(index_bytes));
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h
+@@ -112,6 +112,9 @@
+     /// Internal implementation for AccelerateDrawBatch
+     bool AccelerateDrawBatchInternal(bool is_indexed);
+ 
++    /// Notes a read of vertex data for the decoder that works behind the game's back
++    void NoteVertexRead(PAddr addr, u32 size);
++
+     /// Setup vertex array for AccelerateDrawBatch
+     void SetupVertexArray(u8* array_ptr, GLintptr buffer_offset, GLuint vs_input_index_min,
+                           GLuint vs_input_index_max);
