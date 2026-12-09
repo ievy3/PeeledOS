@@ -2575,3 +2575,47 @@ settings		Only when you choose Check for updates.	업데이트 확인을 선택�
 settings		Also once a day, when Wi-Fi connects.	하루 한 번 Wi-Fi 연결 시에도 확인합니다.
 settings	Second screen (RetroArch games)	Fast	빠름
 settings	Settings: updates	{n} packages	패키지 {n}개
+settings		Upscaling sharpness	업스케일 선명도
+settings		How sharp SGSR upscaling keeps the picture. It only matters when Screen upscaling is SGSR. Applies on the next launch.	SGSR 업스케일의 선명도입니다. 화면 업스케일을 SGSR로 둘 때만 효과가 있습니다. 다음 게임 실행부터 적용됩니다.
+settings		30 fps pacing	30프레임 맞추기
+settings		For games that run at 30 fps. Auto limits drawing when that helps smoothness. Always half always draws every other frame, which is wrong for 60 fps games. Applies on the next launch.	30프레임 게임용입니다. 자동은 부드러움에 도움이 될 때만 그리는 장수를 제한합니다. 항상 절반은 늘 한 장 걸러 그리므로 60프레임 게임에는 맞지 않습니다. 다음 게임 실행부터 적용됩니다.
+settings		Always half	항상 절반
+settings		FPS display	FPS 표시
+settings		Shows the game's frame rate while playing. Applies on the next launch.	게임 중에 프레임 수를 보여 줍니다. 다음 게임 실행부터 적용됩니다.
+settings		Shader cache size	셰이더 저장 공간
+settings		Space on the card for the graphics driver's stored shaders, shared by all 3DS games. A bigger limit keeps more of them. The emulator's per-game shader files are not limited by this. Applies on the next launch.	그래픽 드라이버가 만든 셰이더를 카드에 저장해 두는 공간입니다. 모든 3DS 게임이 함께 씁니다. 크게 잡으면 더 많이 남겨 둡니다. 에뮬레이터의 게임별 셰이더 파일은 이 제한에 들지 않습니다. 다음 게임 실행부터 적용됩니다.
+settings		Delete shader cache	셰이더 지우기
+settings		Deletes the stored shaders of all 3DS games. Saves are not touched. Games stutter again the first time each scene is seen. Press A twice.	모든 3DS 게임의 저장된 셰이더를 지웁니다. 세이브는 건드리지 않습니다. 지운 뒤에는 각 장면을 처음 볼 때 다시 끊깁니다. A를 두 번 누르세요.
+settings		Shader cache deleted.	셰이더를 지웠습니다.
+settings		Couldn't delete the shader cache.	셰이더를 지우지 못했습니다.
+settings		More 3DS settings	3DS 추가 설정
+settings		System, input and texture settings for 3DS games in Peel.	Peel의 3DS 게임에 쓰는 본체, 입력, 텍스처 설정입니다.
+settings		System region	본체 지역
+settings		The emulated 3DS system region. Applies on the next launch.	가상 3DS 본체의 지역입니다. 다음 게임 실행부터 적용됩니다.
+settings		Japan	일본
+settings		USA	미국
+settings		Europe	유럽
+settings		Australia	호주
+settings		China	중국
+settings		Korea	한국
+settings		Taiwan	대만
+settings		3DS model	3DS 기종
+settings		Which 3DS model is emulated. Original 3DS may break games that need a New 3DS. Applies on the next launch.	어떤 3DS 기종을 흉내 낼지 정합니다. 구형 3DS로 두면 New 3DS가 필요한 게임은 문제가 생길 수 있습니다. 다음 게임 실행부터 적용됩니다.
+settings		New 3DS	New 3DS
+settings		Original 3DS	구형 3DS
+settings		Emulated CPU speed	가상 CPU 속도
+settings		The speed of the emulated 3DS processor, not the handheld's clock. Values other than 100% can cause glitches or crashes. Applies on the next launch.	기기의 클럭이 아니라 가상 3DS 프로세서의 속도입니다. 100%가 아니면 화면 오류나 튕김이 생길 수 있습니다. 다음 게임 실행부터 적용됩니다.
+settings		Texture sampling	텍스처 보간
+settings		How the emulated 3DS reads textures: the game's own choice, sharp nearest pixels, or smooth linear filtering. Applies on the next launch.	텍스처를 읽는 방식입니다: 게임이 정한 대로, 또렷한 점 그대로, 또는 부드럽게. 다음 게임 실행부터 적용됩니다.
+settings		Nearest (sharp pixels)	또렷하게
+settings		Linear (smooth)	부드럽게
+settings		Right stick	오른쪽 스틱
+settings		What the handheld's right stick does in 3DS games. Applies on the next launch.	3DS 게임에서 오른쪽 스틱이 하는 일입니다. 다음 게임 실행부터 적용됩니다.
+settings		C-Stick and touch pointer	C스틱과 터치 포인터
+settings		Touch pointer	터치 포인터
+settings		C-Stick	C스틱
+settings		Right stick dead zone	오른쪽 스틱 데드존
+settings		How far the right stick can move before the game sees it. Applies on the next launch.	오른쪽 스틱을 얼마나 움직여야 게임이 알아채는지 정합니다. 다음 게임 실행부터 적용됩니다.
+settings		What games hear from the microphone. The handheld's real microphone is not used. Applies on the next launch.	게임의 마이크에 들어가는 소리입니다. 기기의 실제 마이크는 쓰지 않습니다. 다음 게임 실행부터 적용됩니다.
+settings		Noise (for blow-into-mic parts)	잡음 (마이크에 바람 부는 구간용)
+settings		A 3DS game is running.	3DS 게임이 실행 중입니다.

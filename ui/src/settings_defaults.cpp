@@ -37,6 +37,16 @@ namespace banana
 		const char* const NDS[] = { "superdrastic", "bananads", nullptr };
 		const char* const PEEL_RES[] = { "default", "0.75", "1", "1.25", "1.5", "1.75", "2", nullptr };
 		const char* const PEEL_UPSCALING[] = { "default", "off", "sgsr1", "sgsr1_edge", nullptr };
+		const char* const PEEL_SHARPNESS[] = { "default", "50", "100", "150", "200", nullptr };
+		const char* const PEEL_RENDER_PACE[] = { "off", "auto", "2", nullptr };
+		const char* const PEEL_SHADER_CACHE[] = { "512M", "1G", "2G", nullptr };
+		const char* const PEEL_REGION[] = { "default", "Auto", "Japan", "USA", "Europe", "Australia", "China", "Korea", "Taiwan", nullptr };
+		const char* const PEEL_MODEL[] = { "default", "new", "old", nullptr };
+		const char* const PEEL_CPU_CLOCK[] = { "default", "50", "75", "100", "125", "150", nullptr };
+		const char* const PEEL_TEXTURE_SAMPLING[] = { "default", "GameControlled", "NearestNeighbor", "Linear", nullptr };
+		const char* const PEEL_RIGHT_STICK[] = { "default", "c_stick_and_touchscreen", "touchscreen_pointer", "c_stick", nullptr };
+		const char* const PEEL_DEADZONE[] = { "default", "0", "5", "10", "15", "20", "25", "30", "35", nullptr };
+		const char* const PEEL_MIC[] = { "default", "none", "static_noise", nullptr };
 		const char* const PEEL_LANG[] = { "default", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish",
 			"Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese", nullptr };
 		const char* const PEEL_FIT[] = { "aspect", "stretch", "crop", "half", nullptr };
@@ -111,9 +121,20 @@ namespace banana
 			{ "nds_swap_xy", "off", ENUM, ON_OFF, 0, 0, true },	// (#343: a card from before, nds_swap_ab's)
 			{ "peel_resolution", "default", ENUM, PEEL_RES, 0, 0, true },
 			{ "peel_upscaling", "default", ENUM, PEEL_UPSCALING, 0, 0, true },
+			{ "peel_sharpness", "default", ENUM, PEEL_SHARPNESS, 0, 0, true },
 			{ "peel_framegen", "off", ENUM, ON_OFF, 0, 0, true },
+			{ "peel_render_pace", "off", ENUM, PEEL_RENDER_PACE, 0, 0, true },
 			{ "peel_screen_fit", "aspect", ENUM, PEEL_FIT, 0, 0, true },
+			{ "peel_fps", "off", ENUM, ON_OFF, 0, 0, true },
 			{ "peel_language", "default", ENUM, PEEL_LANG, 0, 0, true },
+			{ "peel_shader_cache", "1G", ENUM, PEEL_SHADER_CACHE, 0, 0, true },
+			{ "peel_region", "default", ENUM, PEEL_REGION, 0, 0, true },
+			{ "peel_model", "default", ENUM, PEEL_MODEL, 0, 0, true },
+			{ "peel_cpu_clock", "default", ENUM, PEEL_CPU_CLOCK, 0, 0, true },
+			{ "peel_texture_sampling", "default", ENUM, PEEL_TEXTURE_SAMPLING, 0, 0, true },
+			{ "peel_right_stick", "default", ENUM, PEEL_RIGHT_STICK, 0, 0, true },
+			{ "peel_deadzone", "default", ENUM, PEEL_DEADZONE, 0, 0, true },
+			{ "peel_mic", "default", ENUM, PEEL_MIC, 0, 0, true },
 			{ "share", "off", ENUM, ON_OFF, 0, 0 },
 			{ "share_login", "password", ENUM, LOGIN, 0, 0 },
 			{ "ssh", "off", ENUM, ON_OFF, 0, 0 },

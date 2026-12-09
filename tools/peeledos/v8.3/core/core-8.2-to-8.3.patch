@@ -1,0 +1,2208 @@
+diff -ruN -x '*.orig' -x '*.rej' a/src/core/memory.cpp b/src/core/memory.cpp
+--- a/src/core/memory.cpp	2026-12-08 07:06:14.071993267 +0000
++++ b/src/core/memory.cpp	2026-12-09 01:23:32.141092436 +0000
+@@ -597,6 +597,69 @@
+     /// For each page 1 if it is one of them, 2 once the decoder has said it read it without
+     /// a copy (set here, looked at by the decoder), and how many there are
+     std::unique_ptr<std::atomic<u8>[]> volatile_flag;
++    /// PEEL_GL_VERTEX_CACHE: see MemorySystem::VertexCacheStamp
++    std::unique_ptr<std::atomic<u32>[]> vc_gen;
++    std::unique_ptr<std::atomic<u8>[]> vc_used;
++    std::atomic<u64> vc_epoch{0};
++    std::array<std::atomic<u64>, 6> vc_all{};
++    std::array<std::atomic<u64>, 6> vc_on_used{};
++    void VcBump(PAddr addr, u32 size, u32 by, int cause) {
++        if (!vc_gen || size == 0) {
++            return;
++        }
++        const u64 last = u64{addr} + size - 1;
++        for (u64 at = addr & ~CITRA_PAGE_MASK; at <= last; at += CITRA_PAGE_SIZE) {
++            const auto page = CellPage(static_cast<PAddr>(at));
++            if (!page) {
++                continue;
++            }
++            vc_gen[*page].fetch_add(by, std::memory_order_seq_cst);
++            vc_all[cause].fetch_add(1, std::memory_order_relaxed);
++            if (vc_used[*page].load(std::memory_order_relaxed) != 0) {
++                vc_on_used[cause].fetch_add(1, std::memory_order_relaxed);
++            }
++        }
++        // (What changes the memory comes after this, and must not be seen before it)
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++    }
++    /// PEEL_GL_VERTEX_CACHE: pages with a write that goes ahead without waiting for the decoder
++    /// (beside what it reads of an armed page, or late). The decoder notes the cells it reads
++    /// (reference_cells) in place and in no order with this thread, so a write that this
++    /// thread finds beside them may go to what a draw is reading for the first time, while it
++    /// reads it: a copy made after the bump before the write would be kept, half old and half
++    /// new, under a stamp that nothing moves on again while the page stays armed (and it stays
++    /// armed for good when the list of volatile pages is full). So a page is open from before
++    /// such a write (set before the bump) until a point after it on this thread (VcCloseWrites,
++    /// at the next hand-over or VBlank), where the stamp moves on once more; an open page has
++    /// no stamp. Emulation thread, but for the flags the decoder looks at.
++    std::unique_ptr<std::atomic<u8>[]> vc_open;
++    std::vector<u32> vc_open_pages;
++    void VcOpenWrite(PAddr addr, u32 size, int cause) {
++        if (!vc_gen || size == 0) {
++            return;
++        }
++        const u64 last = u64{addr} + size - 1;
++        for (u64 at = addr & ~CITRA_PAGE_MASK; at <= last; at += CITRA_PAGE_SIZE) {
++            const auto page = CellPage(static_cast<PAddr>(at));
++            if (page && vc_open[*page].load(std::memory_order_relaxed) == 0) {
++                // (Seen by whoever sees the bump below)
++                vc_open[*page].store(1, std::memory_order_relaxed);
++                vc_open_pages.push_back(static_cast<u32>(*page));
++            }
++        }
++        VcBump(addr, size, 2, cause);
++    }
++    /// The writes of the open pages are done: the stamps move on, then the pages are shut
++    void VcCloseWrites() {
++        if (vc_open_pages.empty()) {
++            return;
++        }
++        for (const u32 page : vc_open_pages) {
++            vc_gen[page].fetch_add(2, std::memory_order_seq_cst);
++            vc_open[page].store(0, std::memory_order_release);
++        }
++        vc_open_pages.clear();
++    }
+     std::atomic<u32> volatile_count{0};
+     /// Decoder to emulation thread, under reference_mutex: volatile pages it read for a list
+     /// that came without a copy of them
+@@ -1317,6 +1380,7 @@
+             const VideoCore::GPU::WaitReason kind =
+                 AccessKind(overlap_start, physical_start, overlap_size, mode);
+             if (kind == VideoCore::GPU::WaitReason::WriteBesideReference) {
++                VcOpenWrite(physical_start, overlap_size, 2);
+                 // On a page the decoder reads from, but not what it reads of it: nothing the
+                 // decoder or the rasterizer has to know of. While the decoder has work the
+                 // page stays as it is, for what it does read of it; otherwise the page is
+@@ -1344,6 +1408,9 @@
+                 const u32 beside =
+                     WriteIsBesideGpuWritten(overlap_start, physical_start, overlap_size);
+                 if (beside != 0) {
++                    if (beside == 2) {
++                        VcOpenWrite(physical_start, overlap_size, 2);
++                    }
+                     // On a page queued commands write, but not what they write of it, nor
+                     // what a surface covers or the decoder reads: the write goes to memory
+                     // now, and the page stays shut for what is written of it
+@@ -1402,6 +1469,7 @@
+         ar& boost::serialization::make_binary_object(
+             n3ds_extra_ram.get(), save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
+         ar& boost::serialization::make_binary_object(dsp_ram.get(), Memory::DSP_RAM_SIZE);
++        vc_epoch.fetch_add(1, std::memory_order_acq_rel);
+         ar & cache_marker;
+         ar & page_table_list;
+         // dsp is set from Core::System at startup
+@@ -1459,6 +1527,11 @@
+     snapshot_slot.resize(surface_cells.size());
+     snapshot_last_read = std::make_unique<std::atomic<u32>[]>(surface_cells.size());
+     volatile_flag = std::make_unique<std::atomic<u8>[]>(surface_cells.size());
++    if (const char* v = std::getenv("PEEL_GL_VERTEX_CACHE"); v != nullptr && v[0] != '0') {
++        vc_gen = std::make_unique<std::atomic<u32>[]>(surface_cells.size());
++        vc_used = std::make_unique<std::atomic<u8>[]>(surface_cells.size());
++        vc_open = std::make_unique<std::atomic<u8>[]>(surface_cells.size());
++    }
+     // The page tables made from here on get their views of it
+     if (WantsHostMmu()) {
+         host_backing = backing.get();
+@@ -2152,6 +2225,9 @@
+     });
+ 
+     for (unsigned i = 0; i < num_pages; ++i, paddr += CITRA_PAGE_SIZE) {
++        if (mark == 2) {
++            impl->VcBump(paddr, 1, 1, set ? 0 : 1);
++        }
+         for (VAddr vaddr : PhysicalToVirtualAddressForRasterizer(paddr)) {
+             (mark == 0   ? impl->cache_marker
+              : mark == 1 ? impl->watch_marker
+@@ -2333,6 +2409,8 @@
+                                     std::vector<u32>& snapshot_pages,
+                                     std::vector<u8>& snapshot_bytes) {
+     const Common::FrameTrace::Scope frame_trace{Common::FrameTrace::Cat::HandOver};
++    // (PEEL_GL_VERTEX_CACHE: writes that did not wait for the decoder are done by now)
++    impl->VcCloseWrites();
+     if (impl->has_unheld.load(std::memory_order_relaxed)) [[unlikely]] {
+         // Pages the decoder read without a copy: what the draws of their list told was not
+         // all that was read of them. Copied for every list for a while.
+@@ -2639,6 +2717,7 @@
+         impl->note_written_anew.store(true, std::memory_order_relaxed);
+     }
+     if (!impl->has_late_writes.load(std::memory_order_relaxed)) {
++        impl->VcCloseWrites();
+         return;
+     }
+     std::vector<std::pair<PAddr, std::vector<u8>>> writes;
+@@ -2654,6 +2733,7 @@
+             if (addr >= range.addr && u64{addr} + bytes.size() <= u64{range.addr} + range.size &&
+                 impl->late_vblank - range.last_vblank <= Impl::LATE_RANGE_VBLANKS + 1) {
+                 if (u8* const target = GetPhysicalPointer(addr)) {
++                    impl->VcOpenWrite(addr, static_cast<u32>(bytes.size()), 5);
+                     std::memcpy(target, bytes.data(), bytes.size());
+                 }
+                 range.last_vblank = impl->late_vblank;
+@@ -2661,6 +2741,8 @@
+             }
+         }
+     }
++    // (PEEL_GL_VERTEX_CACHE: these and the writes before them are done)
++    impl->VcCloseWrites();
+ }
+ 
+ void MemorySystem::DisarmAll() {
+@@ -2783,6 +2865,53 @@
+     impl->stitched.clear();
+ }
+ 
++bool MemorySystem::VertexCacheStamp(PAddr addr, u32 size, u64& stamp) const {
++    if (size == 0 || !impl->vc_gen || !impl->track_references.load(std::memory_order_relaxed)) {
++        return false;
++    }
++    const auto first = Impl::CellPage(addr);
++    const auto last = Impl::CellPage(addr + size - 1);
++    if (!first || !last || *last < *first || *last - *first > 64) {
++        return false;
++    }
++    u64 sum = impl->vc_epoch.load(std::memory_order_acquire) << 40;
++    for (std::size_t page = *first; page <= *last; page++) {
++        const u32 gen = impl->vc_gen[page].load(std::memory_order_acquire);
++        if ((gen & 1) == 0 || impl->vc_open[page].load(std::memory_order_acquire) != 0 ||
++            (impl->snapshot_pages != nullptr && impl->snapshot_slot[page] != 0)) {
++            return false;
++        }
++        sum += gen;
++    }
++    stamp = sum;
++    return true;
++}
++
++void MemorySystem::VertexCacheTouch(PAddr addr, u32 size, int cause) {
++    impl->VcBump(addr, size, 2, cause);
++}
++
++void MemorySystem::VertexCacheNoteUsed(PAddr addr, u32 size) {
++    const auto first = Impl::CellPage(addr);
++    const auto last = Impl::CellPage(addr + size - 1);
++    if (!first || !last || *last < *first || !impl->vc_used) {
++        return;
++    }
++    for (std::size_t page = *first; page <= *last; page++) {
++        impl->vc_used[page].store(1, std::memory_order_relaxed);
++    }
++}
++
++MemorySystem::VertexCacheEvents MemorySystem::TakeVertexCacheEvents() {
++    VertexCacheEvents events;
++    events.vblank = impl->late_vblank;
++    for (std::size_t i = 0; i < events.all.size(); i++) {
++        events.all[i] = impl->vc_all[i].exchange(0, std::memory_order_relaxed);
++        events.used[i] = impl->vc_on_used[i].exchange(0, std::memory_order_relaxed);
++    }
++    return events;
++}
++
+ const u8* MemorySystem::GpuRead(PAddr addr, u32 size) {
+     const u8* const direct = GetPhysicalPointer(addr);
+     // A page the game keeps writing, read for a list that came without a copy of it: the
+diff -ruN -x '*.orig' -x '*.rej' a/src/core/memory.h b/src/core/memory.h
+--- a/src/core/memory.h	2026-12-08 07:06:14.072746316 +0000
++++ b/src/core/memory.h	2026-12-09 01:23:32.140552809 +0000
+@@ -846,6 +846,31 @@
+     /// with the command, for a volatile page, or the memory itself. Valid until
+     /// DropGpuSnapshot.
+     const u8* GpuRead(PAddr addr, u32 size);
++    /// PEEL_GL_VERTEX_CACHE: a stamp of the pages a stretch lies on, for a copy of what the
++    /// decoder read there that is kept from draw to draw. Every page of main and video memory
++    /// has a number that counts up by one whenever the page is armed or disarmed (so it is
++    /// odd while the page is armed: the game cannot write it without being seen) and by two
++    /// whenever the memory under it may change all the same (a write beside what the decoder
++    /// reads of an armed page, a write-back of the decoder's own, a late write). Decoder
++    /// thread. False if a page of the stretch is not kept track of, not armed, or comes with a
++    /// copy for the command the decoder is on. A copy made between two equal stamps holds for
++    /// as long as the stamp stays the same.
++    bool VertexCacheStamp(PAddr addr, u32 size, u64& stamp) const;
++    /// The memory under the stretch may change (any thread, before it does). `cause`: see
++    /// VertexCacheEvents.
++    void VertexCacheTouch(PAddr addr, u32 size, int cause);
++    /// Decoder thread: the pages of the stretch hold data kept by the cache (for the counts)
++    void VertexCacheNoteUsed(PAddr addr, u32 size);
++    /// Stamp changes since this was last asked, by cause: 0 armed, 1 disarmed, 2 write beside
++    /// what the decoder reads (armed page), 3 write-back of a surface, 4 the rasterizer told
++    /// of a change (InvalidateRegion), 5 late write; for all pages and for pages that hold
++    /// cached data
++    struct VertexCacheEvents {
++        std::array<u64, 6> all{};
++        std::array<u64, 6> used{};
++        u64 vblank{}; ///< the emulation's VBlank count (read across threads: for logs only)
++    };
++    VertexCacheEvents TakeVertexCacheEvents();
+     /// Volatile pages now, and bytes copied for them since this was last asked
+     std::pair<u32, u64> TakeSnapshotFigures();
+     /// Pages copied for commands that are done, and how many of those copies the decoder
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/gpu.cpp b/src/video_core/gpu.cpp
+--- a/src/video_core/gpu.cpp	2026-12-08 07:06:14.385535333 +0000
++++ b/src/video_core/gpu.cpp	2026-12-09 01:23:32.183456294 +0000
+@@ -1277,10 +1277,85 @@
+     return left > GUARD_NS ? left - GUARD_NS : 0;
+ }
+ 
++namespace {
++struct RenderPaceSetting {
++    /// VBlanks an image is held for at most (1: off)
++    u64 most = 1;
++    /// As long as the model of the console's GPU takes for it, instead of always "most"
++    bool by_model = false;
++};
++
++const RenderPaceSetting& PaceSetting() {
++    static const RenderPaceSetting setting = [] {
++        RenderPaceSetting s{};
++        const char* const value = std::getenv("PEEL_GL_RENDER_PACE");
++        if (value == nullptr) {
++            return s;
++        }
++        if (std::strncmp(value, "auto", 4) == 0) {
++            // auto: 1 or 2 VBlanks; auto3, auto4: up to 3 or 4
++            const char last = value[4];
++            s.most = last == '3' ? 3 : last == '4' ? 4 : 2;
++            s.by_model = true;
++        } else {
++            const long n = std::strtol(value, nullptr, 10);
++            s.most = n >= 2 && n <= 4 ? static_cast<u64>(n) : 1;
++        }
++        if (s.most > 1) {
++            LOG_INFO(HW_GPU,
++                     "PEEL_GL_RENDER_PACE: a game ahead of the display gets an image for the top "
++                     "screen every {} VBlanks",
++                     s.by_model ? "1 to " + std::to_string(s.most) +
++                                      " (by the model of the console's GPU)"
++                                : std::to_string(s.most));
++        }
++        return s;
++    }();
++    return setting;
++}
++} // namespace
++
++bool GPU::PaceLetsGo() {
++    // PEEL_GL_RENDER_PACE (unset, 0 or 1: off). A game whose completions are held for the VBlank
++    // (it finishes more than one image a VBlank, see MemoryTransfer) gets its next image no
++    // sooner than N VBlanks after the one before, as a console whose GPU takes longer than a
++    // VBlank for an image would give it. N=2 to 4 is fixed; "auto" makes it the VBlanks the
++    // model of the console's GPU (Pica::DelayGenerator) gives the command lists completed since
++    // the image before, 1 or 2 ("auto3", "auto4": up to 3 or 4), so that a game whose images are
++    // light keeps one a VBlank. A game that waits for the VBlank itself never has anything held
++    // and is not touched. What is held is let go at the latest 4 VBlanks after the last one, and
++    // at once before a save state (FinishHeldTransfer).
++    const RenderPaceSetting& setting = PaceSetting();
++    if (setting.most <= 1) {
++        return true;
++    }
++    const u64 now = ++render_pace.vblanks;
++    if (render_pace.held == 0) {
++        return true;
++    }
++    if (render_pace.let_go_at != 0) {
++        u64 wait = setting.most;
++        if (setting.by_model) {
++            const u64 vblank_ns = static_cast<u64>(cyclesToNs(static_cast<s64>(FRAME_TICKS)));
++            wait = std::clamp<u64>((render_pace.model_ns + vblank_ns - 1) / vblank_ns, 1,
++                                   setting.most);
++        }
++        if (now - render_pace.let_go_at < wait) {
++            return false;
++        }
++    }
++    render_pace.let_go_at = now;
++    render_pace.model_ns = 0;
++    return true;
++}
++
+ void GPU::SetInterruptHandler(Service::GSP::InterruptHandler handler) {
+     // What the model of the console's GPU makes of a completion's time goes through
+     // PaceCompletion on its way to the game
+     impl->deliver_interrupt = [this, handler](Service::GSP::InterruptId id, u64 delay) {
++        if (id == Service::GSP::InterruptId::P3D && PaceSetting().by_model) {
++            render_pace.model_ns += delay;
++        }
+         handler(id, PaceCompletion(id, delay));
+     };
+     // The service's handler schedules an event and wakes threads of the game: emulation
+@@ -1970,9 +2045,13 @@
+         impl->deliver_interrupt(Service::GSP::InterruptId::PDC1, 0);
+ 
+         // The image whose completion was held for this VBlank is the first of the new period
++        // (PEEL_GL_RENDER_PACE: unless it is to stay held over this one)
++        const bool let_go = PaceLetsGo();
+         if (render_pace.held != 0) {
+-            impl->deliver_interrupt(Service::GSP::InterruptId::PPF, render_pace.held_delay);
+-            render_pace.filled = std::exchange(render_pace.held, 0);
++            if (let_go) {
++                impl->deliver_interrupt(Service::GSP::InterruptId::PPF, render_pace.held_delay);
++                render_pace.filled = std::exchange(render_pace.held, 0);
++            }
+         } else {
+             render_pace.filled = 0;
+         }
+@@ -2004,8 +2083,12 @@
+     impl->signal_interrupt(Service::GSP::InterruptId::PDC1, 0);
+ 
+     // The image whose completion was held for this VBlank is the first of the new period
++    // (PEEL_GL_RENDER_PACE: unless it is to stay held over this one)
++    const bool let_go = PaceLetsGo();
+     if (render_pace.held != 0) {
+-        FinishHeldTransfer();
++        if (let_go) {
++            FinishHeldTransfer();
++        }
+     } else {
+         render_pace.filled = 0;
+     }
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/gpu.h b/src/video_core/gpu.h
+--- a/src/video_core/gpu.h	2026-12-02 12:06:59.000000000 +0000
++++ b/src/video_core/gpu.h	2026-12-09 01:23:32.182940781 +0000
+@@ -218,6 +218,10 @@
+     /// VBlank the host could have met.
+     u64 PaceCompletion(Service::GSP::InterruptId id, u64 delay);
+ 
++    /// Called once at every VBlank, before a held image is let go: false when the held one is
++    /// to stay held over this VBlank (PEEL_GL_RENDER_PACE, see there)
++    bool PaceLetsGo();
++
+     friend class boost::serialization::access;
+     template <class Archive>
+     void serialize(Archive& ar, const u32 file_version);
+@@ -244,6 +248,13 @@
+         /// Bytes a row of the top screen's buffers, where the game is told "done" at
+         /// hand-over: then all of this is the emulation thread's, see GPU::Submit
+         u32 stride{};
++        /// PEEL_GL_RENDER_PACE: VBlanks counted, and the one at which a held image was last
++        /// let go
++        u64 vblanks{};
++        u64 let_go_at{};
++        /// PEEL_GL_RENDER_PACE=auto: what the model of the console's GPU gives the command lists
++        /// completed since then (nanoseconds)
++        u64 model_ns{};
+     };
+     RenderPace render_pace;
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_cache/rasterizer_cache.h b/src/video_core/rasterizer_cache/rasterizer_cache.h
+--- a/src/video_core/rasterizer_cache/rasterizer_cache.h	2026-12-08 07:06:19.089417732 +0000
++++ b/src/video_core/rasterizer_cache/rasterizer_cache.h	2026-12-09 01:23:32.113099514 +0000
+@@ -1035,7 +1035,12 @@
+ template <class T>
+ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color_fb,
+                                                                 bool using_depth_fb,
+-                                                                bool depth_overwritten) {
++                                                                bool depth_overwritten,
++                                                                bool keep_color,
++                                                                bool keep_depth) {
++    // (Only an attachment the draw does not use is kept)
++    keep_color = keep_color && !using_color_fb && using_depth_fb;
++    keep_depth = keep_depth && !using_depth_fb && using_color_fb;
+     const auto& config = regs.framebuffer.framebuffer;
+ 
+     const s32 framebuffer_width = config.GetWidth();
+@@ -1062,6 +1067,8 @@
+         .viewport = viewport_rect,
+         .using_color = using_color_fb,
+         .using_depth = using_depth_fb,
++        .keep_color = keep_color,
++        .keep_depth = keep_depth,
+         .shadow_rendering = shadow_rendering,
+         .res_scale = resolution_scale_factor,
+         .sample_count = sample_count,
+@@ -1077,6 +1084,7 @@
+         last_target.viewport.bottom == asked.viewport.bottom &&
+         last_target.using_color == asked.using_color &&
+         last_target.using_depth == asked.using_depth &&
++        last_target.keep_color == asked.keep_color && last_target.keep_depth == asked.keep_depth &&
+         last_target.shadow_rendering == asked.shadow_rendering &&
+         last_target.res_scale == asked.res_scale &&
+         last_target.sample_count == asked.sample_count &&
+@@ -1182,6 +1190,29 @@
+         fb_rect = depth_rect;
+     }
+ 
++    // A kept attachment: the surface already there for it at the scale of the one the draw
++    // uses, over the same rectangle, or none. Scale and rectangle were chosen above by what
++    // the draw uses alone, so keeping changes neither which surface the draw gets nor at what
++    // scale, and makes no surface (a buffer drawn at another scale, say at native scale, is
++    // not found here and simply not kept).
++    SurfaceId kept_color_id{};
++    SurfaceId kept_depth_id{};
++    const auto same_scale = [](const SurfaceParams& a, const SurfaceParams& b) {
++        return a.res_scale == b.res_scale && a.half_scale_x == b.half_scale_x &&
++               a.half_scale_y == b.half_scale_y && a.reduced_scale == b.reduced_scale &&
++               a.sample_count == b.sample_count;
++    };
++    const auto find_kept = [&](const SurfaceParams& params, const SurfaceParams& used_params,
++                               SurfaceId used_id) {
++        if (!used_id || params.addr == 0 || !same_scale(params, used_params)) {
++            return SurfaceId{};
++        }
++        const SurfaceId id = FindMatch<MatchFlags::SubRect>(params, ScaleMatch::Exact);
++        if (!id || slot_surfaces[id].GetScaledSubRect(params) != fb_rect) {
++            return SurfaceId{};
++        }
++        return id;
++    };
+     VideoCore::Timeline::SubLap(VideoCore::Timeline::SsLookup);
+     if (color_id) {
+         // Validation can grow slot_surfaces, reference lifetime should expire after validation
+@@ -1204,6 +1235,22 @@
+         VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CValN);
+     }
+ 
++    // (Looked for once the surface the draw uses is made ready, as that can change the set)
++    if (keep_color) {
++        kept_color_id = find_kept(color_params, depth_params, depth_id);
++    }
++    if (keep_depth) {
++        kept_depth_id = find_kept(depth_params, color_params, color_id);
++    }
++    if (kept_color_id) {
++        color_id = kept_color_id;
++        color_level = slot_surfaces[color_id].LevelOf(color_params.addr);
++    }
++    if (kept_depth_id) {
++        depth_id = kept_depth_id;
++        depth_level = slot_surfaces[depth_id].LevelOf(depth_params.addr);
++    }
++
+     const FramebufferParams fb_params = {
+         .color_id = color_id,
+         .depth_id = depth_id,
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/rasterizer_cache/rasterizer_cache_base.h b/src/video_core/rasterizer_cache/rasterizer_cache_base.h
+--- a/src/video_core/rasterizer_cache/rasterizer_cache_base.h	2026-12-08 07:06:25.320886048 +0000
++++ b/src/video_core/rasterizer_cache/rasterizer_cache_base.h	2026-12-09 01:23:32.113953563 +0000
+@@ -131,8 +131,14 @@
+     /// depth_overwritten the draw this is for replaces depth and stencil in every pixel of its
+     /// viewport, so the depth surface is made ready without what it held there being brought
+     /// (see ValidateSurface).
++    /// keep_color/keep_depth (PEEL_GL_KEEP_ATTACHMENTS): also attach that buffer, which the draw
++    /// does not touch, so that a tiler GPU can go on with its pass. Which surfaces and scales the
++    /// draw gets goes only by what it uses; a kept buffer is attached only as a surface that is
++    /// already there at the same scale and over the same rectangle, and nothing else is done
++    /// for it (no new surface, no validation, no scale bookkeeping).
+     FramebufferHelper<T> GetFramebufferSurfaces(bool using_color_fb, bool using_depth_fb,
+-                                                bool depth_overwritten = false);
++                                                bool depth_overwritten = false,
++                                                bool keep_color = false, bool keep_depth = false);
+ 
+     /// These parameters with the images the surfaces they name are in now
+     FramebufferParams WithCurrentImages(FramebufferParams params) const;
+@@ -355,6 +361,8 @@
+         Common::Rectangle<s32> viewport{};
+         bool using_color{};
+         bool using_depth{};
++        bool keep_color{};
++        bool keep_depth{};
+         bool shadow_rendering{};
+         Common::ResolutionScale res_scale;
+         u32 sample_count{};
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_rasterizer.cpp b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-08 07:06:25.334655338 +0000
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp	2026-12-09 01:23:32.143017516 +0000
+@@ -2,8 +2,11 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <cstdio>
+ #include <cstdlib>
+ #include <string_view>
++#include <unordered_map>
++#include "common/hash.h"
+ #include <cstring>
+ #include <dlfcn.h>
+ #include <limits>
+@@ -85,6 +88,191 @@
+ constexpr u64 VERTEX_COPY_WINDOW = 512;                   ///< lookups per review
+ constexpr u64 VERTEX_COPY_PAUSE = 4096;                   ///< lookups skipped after a poor window
+ 
++/// PEEL_GL_VERTEX_CACHE (default off): m = measure only (nothing changes but the time taken),
++/// 1 = vertex data kept in a buffer of its own from draw to draw (RasterizerOpenGL::
++/// SetupVertexArray), 2 = as 1, and every use of kept data is compared with the memory
++int VertexCacheMode() {
++    static const int mode = [] {
++        const char* v = std::getenv("PEEL_GL_VERTEX_CACHE");
++        if (v == nullptr) {
++            return 0;
++        }
++        return v[0] == 'm' ? 3 : v[0] == '1' ? 1 : v[0] == '2' ? 2 : 0;
++    }();
++    return mode;
++}
++
++/// PEEL_GL_VERTEX_CACHE=m: what a cache of vertex (kind 0) and index (kind 1) data keyed by
++/// address and size, kept valid by the page stamps (Memory::MemorySystem::VertexCacheStamp),
++/// would find. Renderer thread only. One line a VBlank to PEEL_GL_VERTEX_CACHE_LOG.
++struct VcKindStats {
++    u64 n{}, b{}, new_n{}, new_b{}, hit_n{}, hit_b{}, err_n{}, err_b{}, lost_n{}, lost_b{};
++    u64 lost_now_b{}, lost_fill_b{}, lost_stamp_b{}, chg_n{}, chg_b{}, untr_b{}, uniq_b{};
++    u64 hit_samevb_b{}, copy_ns{};
++};
++struct VcMeasureEntry {
++    u64 hash{};
++    u64 stamp{};
++    u32 last_vblank{~0u};
++    bool tracked{};
++};
++struct VcMeasure {
++    std::array<std::unordered_map<u64, VcMeasureEntry>, 2> map;
++    std::array<VcKindStats, 2> s;
++    u64 draws{}, vpath_ns{}, errors_total{};
++    u32 vblank{};
++    std::FILE* log{};
++    bool header{};
++};
++VcMeasure g_vcm;
++
++/// PEEL_GL_VERTEX_CACHE=1/2: what the cache did (renderer thread), a line a VBlank to
++/// PEEL_GL_VERTEX_CACHE_LOG
++struct VcRunStats {
++    u64 draws{}, hit_n{}, hit_b{}, fill_n{}, fill_b{}, fill_torn{}, ring_n{}, ring_b{};
++    u64 verified{}, mism_n{}, mism_b{}, resets{}, vpath_ns{};
++};
++struct VcRun {
++    VcRunStats s;
++    u64 total_mism{}, total_verified{}, total_resets{};
++    u32 frame{};
++    std::FILE* log{};
++    bool header{};
++};
++VcRun g_vcr;
++constexpr u32 VCACHE_MAX_BYTES = 256 * 1024; ///< bigger stretches go to the stream buffer
++constexpr u32 VCACHE_FORGET_FRAMES = 300;     ///< entries not used for this long are dropped
++
++void VcMeasureUse(Memory::MemorySystem& memory, int kind, PAddr addr, u32 size, const u8* src,
++                  bool ok1, u64 s1) {
++    auto& m = g_vcm;
++    auto& st = m.s[kind];
++    const u64 hash = Common::ComputeHash64(src, size);
++    std::atomic_thread_fence(std::memory_order_acquire);
++    u64 s2 = 0;
++    const bool ok2 = memory.VertexCacheStamp(addr, size, s2);
++    const bool tracked = ok1 && ok2 && s1 == s2;
++    st.n++;
++    st.b += size;
++    if (!tracked) {
++        st.untr_b += size;
++    }
++    auto [it, fresh] = m.map[kind].try_emplace(u64{addr} << 32 | size);
++    VcMeasureEntry& e = it->second;
++    if (e.last_vblank != m.vblank) {
++        st.uniq_b += size;
++    }
++    bool keep = false;
++    if (fresh) {
++        st.new_n++;
++        st.new_b += size;
++    } else {
++        const bool same = e.hash == hash;
++        const bool clean = e.tracked && tracked && e.stamp == s1;
++        if (clean && same) {
++            st.hit_n++;
++            st.hit_b += size;
++            keep = true;
++            if (e.last_vblank == m.vblank) {
++                st.hit_samevb_b += size;
++            }
++        } else if (clean) {
++            st.err_n++;
++            st.err_b += size;
++            if (++m.errors_total <= 30) {
++                LOG_ERROR(Render_OpenGL,
++                          "VERTEX_CACHE measure: kind {} {:08X}+{} changed under an unchanged "
++                          "stamp (VBlank {})",
++                          kind, addr, size, m.vblank);
++            }
++        } else if (same) {
++            st.lost_n++;
++            st.lost_b += size;
++            if (!tracked) {
++                st.lost_now_b += size;
++            } else if (!e.tracked) {
++                st.lost_fill_b += size;
++            } else {
++                st.lost_stamp_b += size;
++            }
++        } else {
++            st.chg_n++;
++            st.chg_b += size;
++        }
++    }
++    if (tracked && !keep) {
++        memory.VertexCacheNoteUsed(addr, size);
++    }
++    e.hash = hash;
++    e.stamp = s1;
++    e.tracked = tracked;
++    e.last_vblank = m.vblank;
++}
++
++void VcMeasureFrame(Memory::MemorySystem& memory) {
++    auto& m = g_vcm;
++    const auto events = memory.TakeVertexCacheEvents();
++    if (m.log == nullptr) {
++        const char* path = std::getenv("PEEL_GL_VERTEX_CACHE_LOG");
++        m.log = std::fopen(path != nullptr ? path : "vcache.csv", "w");
++    }
++    // Entries used within the last 60 VBlanks (what a cache would have to hold)
++    std::array<u64, 2> live_n{}, live_b{};
++    for (int k = 0; k < 2; k++) {
++        for (const auto& [key, e] : m.map[k]) {
++            if (m.vblank - e.last_vblank < 60) {
++                live_n[k]++;
++                live_b[k] += key & 0xFFFFFFFF;
++            }
++        }
++        if (m.vblank % 60 == 0) {
++            std::erase_if(m.map[k], [&](const auto& kv) { return m.vblank - kv.second.last_vblank > 600; });
++        }
++    }
++    if (m.log != nullptr) {
++        if (!m.header) {
++            m.header = true;
++            std::fprintf(m.log, "vb,emu_vb,draws,vpath_ns");
++            for (const char* k : {"v", "i"}) {
++                std::fprintf(m.log,
++                             ",%s_n,%s_b,%s_new_n,%s_new_b,%s_hit_n,%s_hit_b,%s_err_n,%s_err_b,"
++                             "%s_lost_n,%s_lost_b,%s_lost_now_b,%s_lost_fill_b,%s_lost_stamp_b,"
++                             "%s_chg_n,%s_chg_b,%s_untr_b,%s_uniq_b,%s_hit_samevb_b,%s_copy_ns,"
++                             "%s_live_n,%s_live_b",
++                             k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k);
++            }
++            for (const char* w : {"all", "used"}) {
++                for (const char* c : {"arm", "disarm", "beside", "writeback", "invalidate", "late"}) {
++                    std::fprintf(m.log, ",ev_%s_%s", w, c);
++                }
++            }
++            std::fprintf(m.log, "\n");
++        }
++        std::fprintf(m.log, "%u,%llu,%llu,%llu", m.vblank, (unsigned long long)events.vblank,
++                     (unsigned long long)m.draws,
++                     (unsigned long long)m.vpath_ns);
++        for (int k = 0; k < 2; k++) {
++            const auto& s = m.s[k];
++            for (const u64 v : {s.n, s.b, s.new_n, s.new_b, s.hit_n, s.hit_b, s.err_n, s.err_b,
++                                s.lost_n, s.lost_b, s.lost_now_b, s.lost_fill_b, s.lost_stamp_b,
++                                s.chg_n, s.chg_b, s.untr_b, s.uniq_b, s.hit_samevb_b, s.copy_ns,
++                                live_n[k], live_b[k]}) {
++                std::fprintf(m.log, ",%llu", (unsigned long long)v);
++            }
++        }
++        for (const auto* arr : {&events.all, &events.used}) {
++            for (const u64 v : *arr) {
++                std::fprintf(m.log, ",%llu", (unsigned long long)v);
++            }
++        }
++        std::fprintf(m.log, "\n");
++        std::fflush(m.log);
++    }
++    m.s = {};
++    m.draws = m.vpath_ns = 0;
++    m.vblank++;
++}
++
+ /// PEEL_GL_CHECK_INDEX=1 (default off): see RasterizerOpenGL::CheckIndexRead
+ bool IndexCheckOn() {
+     static const bool on = [] {
+@@ -98,6 +286,21 @@
+     return on;
+ }
+ 
++/// PEEL_GL_KEEP_ATTACHMENTS=1 (default off): see RasterizerOpenGL::ChooseKeptAttachments.
++/// =2 does the same and also checks for GL errors and incomplete framebuffers after each draw
++/// that kept an attachment (slow, for testing).
++int KeepAttachmentsMode() {
++    static const int mode = [] {
++        const char* v = std::getenv("PEEL_GL_KEEP_ATTACHMENTS");
++        const int m = (v != nullptr && (v[0] == '1' || v[0] == '2')) ? v[0] - '0' : 0;
++        if (m != 0) {
++            LOG_INFO(Render_OpenGL, "PEEL_GL_KEEP_ATTACHMENTS={}", m);
++        }
++        return m;
++    }();
++    return mode;
++}
++
+ /// PEEL_GL_VERTEX_STREAM_COPY=2 bookkeeping (used by the renderer's thread only)
+ struct StreamCopyStats {
+     u64 copies{};
+@@ -300,6 +503,11 @@
+     host_depth_and_scissor = SetUpHostDepth(driver);
+     ShaderProgramManager::UseHostDepthAndScissor(host_depth_and_scissor);
+ 
++    if (VertexCacheMode() != 0) {
++        res_cache.SetGuestWriteCallback(
++            [this](PAddr addr, u32 size) { this->memory.VertexCacheTouch(addr, size, 3); });
++    }
++
+     // Clipping plane 0 is always enabled for PICA fixed clip plane z <= 0
+     state.clip_distance[0] = true;
+ 
+@@ -397,6 +605,53 @@
+         return result;                                                                             \
+     }
+ 
++bool RasterizerOpenGL::VertexCacheRenew() {
++    if (vcache_failed) {
++        return false;
++    }
++    if (vcache_buffer.handle != 0) {
++        // Not deleted here: this may be the middle of a draw whose earlier loaders were
++        // pointed into it (deleted, it would be taken off the vertex array they are on)
++        if (vcache_retired.handle != 0) {
++            return false;
++        }
++        vcache_retired = std::move(vcache_buffer);
++    }
++    vcache_map.clear();
++    vcache_pos = 0;
++    vcache_ptr = nullptr;
++    if (!(GLAD_GL_ARB_buffer_storage || (GLAD_GL_EXT_buffer_storage && glBufferStorageEXT))) {
++        LOG_WARNING(Render_OpenGL, "VERTEX_CACHE: no buffer storage, not used");
++        vcache_failed = true;
++        return false;
++    }
++    if (vcache_size == 0) {
++        const char* mb = std::getenv("PEEL_GL_VERTEX_CACHE_MB");
++        const int n = mb != nullptr ? std::atoi(mb) : 8;
++        vcache_size = static_cast<GLsizeiptr>(std::clamp(n, 1, 64)) * 1024 * 1024;
++    }
++    vcache_buffer.Create();
++    glBindBuffer(GL_ARRAY_BUFFER, vcache_buffer.handle);
++    const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT |
++                             (VertexCacheMode() == 2 ? GL_MAP_READ_BIT : 0);
++    // (A little room past the end, for drivers that read a little past what they are given)
++    const GLsizeiptr allocate = vcache_size + 64 * 1024;
++    if (GLAD_GL_ARB_buffer_storage && glBufferStorage) {
++        glBufferStorage(GL_ARRAY_BUFFER, allocate, nullptr, flags);
++    } else {
++        glBufferStorageEXT(GL_ARRAY_BUFFER, allocate, nullptr, flags);
++    }
++    vcache_ptr = static_cast<u8*>(glMapBufferRange(GL_ARRAY_BUFFER, 0, allocate, flags));
++    glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer.GetHandle());
++    if (vcache_ptr == nullptr) {
++        LOG_WARNING(Render_OpenGL, "VERTEX_CACHE: buffer not mapped, not used");
++        vcache_buffer.Release();
++        vcache_failed = true;
++        return false;
++    }
++    return true;
++}
++
+ void RasterizerOpenGL::DropVertexCopies() {
+     for (auto& entry : vertex_copy) {
+         entry.epoch = ~u64{0};
+@@ -407,6 +662,64 @@
+ 
+ void RasterizerOpenGL::TickFrame() {
+     res_cache.TickFrame();
++    if (VertexCacheMode() == 3) {
++        VcMeasureFrame(memory);
++    } else if (VertexCacheMode() != 0) {
++        auto& r = g_vcr;
++        // A full buffer that was given up during the frame: no draw is set up with it now
++        vcache_retired.Release();
++        const auto events = memory.TakeVertexCacheEvents();
++        if (r.frame % 60 == 0) {
++            std::erase_if(vcache_map, [&](const auto& kv) {
++                return r.frame - kv.second.last_frame > VCACHE_FORGET_FRAMES;
++            });
++        }
++        if (r.log == nullptr) {
++            const char* path = std::getenv("PEEL_GL_VERTEX_CACHE_LOG");
++            r.log = std::fopen(path != nullptr ? path : "vcache.csv", "w");
++        }
++        if (r.log != nullptr) {
++            if (!r.header) {
++                r.header = true;
++                std::fprintf(r.log, "vb,emu_vb,draws,hit_n,hit_b,fill_n,fill_b,fill_torn,ring_n,"
++                                    "ring_b,verified,mism_n,mism_b,resets,vpath_ns,map_n,pos");
++                for (const char* w : {"all", "used"}) {
++                    for (const char* c :
++                         {"arm", "disarm", "beside", "writeback", "invalidate", "late"}) {
++                        std::fprintf(r.log, ",ev_%s_%s", w, c);
++                    }
++                }
++                std::fprintf(r.log, "\n");
++            }
++            const auto& s = r.s;
++            std::fprintf(r.log, "%u,%llu", r.frame, (unsigned long long)events.vblank);
++            for (const u64 v : {s.draws, s.hit_n, s.hit_b, s.fill_n, s.fill_b, s.fill_torn,
++                                s.ring_n, s.ring_b, s.verified, s.mism_n, s.mism_b, s.resets,
++                                s.vpath_ns, static_cast<u64>(vcache_map.size()),
++                                static_cast<u64>(vcache_pos)}) {
++                std::fprintf(r.log, ",%llu", (unsigned long long)v);
++            }
++            for (const auto* arr : {&events.all, &events.used}) {
++                for (const u64 v : *arr) {
++                    std::fprintf(r.log, ",%llu", (unsigned long long)v);
++                }
++            }
++            std::fprintf(r.log, "\n");
++            std::fflush(r.log);
++        }
++        r.total_mism += r.s.mism_n;
++        r.total_verified += r.s.verified;
++        r.total_resets += r.s.resets;
++        if (r.frame % 300 == 299) {
++            LOG_INFO(Render_OpenGL,
++                     "VERTEX_CACHE: {} entries, {} KiB of {} KiB used; so far {} renewals, {} "
++                     "uses compared, {} mismatches",
++                     vcache_map.size(), vcache_pos / 1024, vcache_size / 1024, r.total_resets,
++                     r.total_verified, r.total_mism);
++        }
++        r.s = {};
++        r.frame++;
++    }
+     frame_number++;
+     if (VertexCopyFast() && frame_number % 300 == 0) {
+         auto& s = vertex_copy_stats;
+@@ -647,6 +960,15 @@
+                                         GLuint vs_input_index_min, GLuint vs_input_index_max) {
+     MICROPROFILE_SCOPE(OpenGL_VAO);
+     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
++    if (VertexCacheMode() == 3) {
++        g_vcm.draws++;
++    }
++    const int vc_mode = VertexCacheMode();
++    const bool vc_on = (vc_mode == 1 || vc_mode == 2) && !VertexCopyFast() &&
++                       (vcache_ptr != nullptr || (!vcache_failed && VertexCacheRenew()));
++    if (vc_on) {
++        g_vcr.s.draws++;
++    }
+     PAddr base_address = vertex_attributes.GetPhysicalBaseAddress();
+ 
+     state.draw.vertex_array = hw_vao.handle;
+@@ -783,6 +1105,98 @@
+             VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
+         }
+ 
++        // PEEL_GL_VERTEX_CACHE=1/2: the data from the cache's buffer, where it is kept
++        GLuint vc_buffer = 0;
++        if (vc_on && !copy_done) {
++            copy_done = true;
++            const u64 t0 = VertexCopyNow();
++            res_cache.FlushRegion(data_addr, data_size);
++            NoteVertexRead(data_addr, data_size);
++            u64 s1 = 0;
++            const bool trackable = data_size != 0 && data_size <= VCACHE_MAX_BYTES &&
++                                   memory.VertexCacheStamp(data_addr, data_size, s1);
++            const u8* const src = memory.GpuRead(data_addr, data_size);
++            auto& st = g_vcr.s;
++            u64 verify_ns = 0;
++            if (src == nullptr) [[unlikely]] {
++                std::memset(array_ptr, 0, data_size);
++            } else if (!trackable) {
++                RingCopy(array_ptr, src, data_size);
++                st.ring_n++;
++                st.ring_b += data_size;
++            } else {
++                const u64 key = u64{data_addr} << 32 | data_size;
++                const auto it = vcache_map.find(key);
++                bool use_ring = false;
++                if (it != vcache_map.end() && it->second.stamp == s1) {
++                    bool same = true;
++                    if (vc_mode == 2) {
++                        // Compared at every use: what the draw is given against the memory
++                        const u64 v0 = VertexCopyNow();
++                        same = std::memcmp(vcache_ptr + it->second.offset, src, data_size) == 0;
++                        verify_ns = VertexCopyNow() - v0;
++                        st.verified++;
++                        if (!same) {
++                            st.mism_n++;
++                            st.mism_b += data_size;
++                            if (g_vcr.total_mism + st.mism_n <= 30) {
++                                LOG_ERROR(Render_OpenGL,
++                                          "VERTEX_CACHE check: {:08X}+{} differs from memory "
++                                          "under an unchanged stamp (frame {})",
++                                          data_addr, data_size, g_vcr.frame);
++                            }
++                        }
++                    }
++                    if (same) {
++                        it->second.last_frame = g_vcr.frame;
++                        attribute_base = it->second.offset;
++                        vc_buffer = vcache_buffer.handle;
++                        st.hit_n++;
++                        st.hit_b += data_size;
++                    } else {
++                        vcache_map.erase(it);
++                        use_ring = true;
++                    }
++                } else {
++                    GLintptr at = static_cast<GLintptr>(Common::AlignUp<u64>(static_cast<u64>(vcache_pos), 16));
++                    if (at + static_cast<GLintptr>(data_size) > vcache_size) {
++                        st.resets++;
++                        at = VertexCacheRenew() ? 0 : -1;
++                    }
++                    if (at < 0) {
++                        use_ring = true;
++                    } else {
++                        std::memcpy(vcache_ptr + at, src, data_size);
++                        vcache_pos = at + data_size;
++                        std::atomic_thread_fence(std::memory_order_acquire);
++                        u64 s2 = 0;
++                        if (memory.VertexCacheStamp(data_addr, data_size, s2) && s2 == s1) {
++                            vcache_map[key] = VertexCacheEntry{at, s1, g_vcr.frame};
++                        } else {
++                            // Changed while it was copied: used for this draw (as a copy into
++                            // the stream buffer would be), not kept
++                            vcache_map.erase(key);
++                            st.fill_torn++;
++                        }
++                        attribute_base = at;
++                        vc_buffer = vcache_buffer.handle;
++                        st.fill_n++;
++                        st.fill_b += data_size;
++                    }
++                }
++                if (use_ring) {
++                    RingCopy(array_ptr, src, data_size);
++                    st.ring_n++;
++                    st.ring_b += data_size;
++                }
++            }
++            st.vpath_ns += VertexCopyNow() - t0 - verify_ns;
++            VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
++            if (vc_buffer != 0) {
++                glBindBuffer(GL_ARRAY_BUFFER, vc_buffer);
++            }
++        }
++
+         u32 offset = 0;
+         for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+             u32 attribute_index = loader.GetComponent(comp);
+@@ -811,22 +1225,40 @@
+         }
+ 
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvAttr);
++        if (vc_buffer != 0) {
++            // (Back to what the state says is bound)
++            glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer.GetHandle());
++        }
+         if (!copy_done) {
++            const bool vc_measure = VertexCacheMode() == 3;
++            const u64 vc_t0 = vc_measure ? VertexCopyNow() : 0;
+             res_cache.FlushRegion(data_addr, data_size);
+             // Through GpuRead, as AnalyzeVertexArray reads the indices: for a page the game keeps
+             // writing, from the copy that came with the command (the game may have written the
+             // page again since the hand-over), else the memory itself, as before (no copy then)
+             NoteVertexRead(data_addr, data_size);
++            u64 vc_s1 = 0;
++            const bool vc_ok1 =
++                vc_measure && memory.VertexCacheStamp(data_addr, data_size, vc_s1);
+             if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
++                const u64 vc_t1 = vc_measure ? VertexCopyNow() : 0;
+                 RingCopy(array_ptr, src, data_size);
++                if (vc_measure) {
++                    const u64 vc_t2 = VertexCopyNow();
++                    g_vcm.s[0].copy_ns += vc_t2 - vc_t1;
++                    g_vcm.vpath_ns += vc_t2 - vc_t0;
++                    VcMeasureUse(memory, 0, data_addr, data_size, src, vc_ok1, vc_s1);
++                }
+             } else {
+                 std::memset(array_ptr, 0, data_size);
+             }
+             VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
+         }
+ 
+-        array_ptr += data_size;
+-        buffer_offset += data_size;
++        if (vc_buffer == 0) {
++            array_ptr += data_size;
++            buffer_offset += data_size;
++        }
+     }
+ 
+     for (std::size_t i = 0; i < enable_attributes.size(); ++i) {
+@@ -992,13 +1424,23 @@
+     }
+     if (is_indexed && index_bytes != 0 && index_bytes <= INDEX_BUFFER_SIZE && IndexSingleRead()) {
+         FlushRegion(index_addr, static_cast<u32>(index_bytes));
++        const bool vc_measure = VertexCacheMode() == 3;
++        u64 vc_s1 = 0;
++        const bool vc_ok1 =
++            vc_measure && memory.VertexCacheStamp(index_addr, static_cast<u32>(index_bytes), vc_s1);
+         const u8* const src = memory.GpuRead(index_addr, static_cast<u32>(index_bytes));
+         if (src == nullptr) {
+             // As AnalyzeVertexArray does: nothing is drawn
+             return true;
+         }
+         u8* const copy = IndexScratch(index_bytes);
++        const u64 vc_t1 = vc_measure ? VertexCopyNow() : 0;
+         std::memcpy(copy, src, index_bytes);
++        if (vc_measure) {
++            g_vcm.s[1].copy_ns += VertexCopyNow() - vc_t1;
++            VcMeasureUse(memory, 1, index_addr, static_cast<u32>(index_bytes), src, vc_ok1,
++                         vc_s1);
++        }
+         scratch = copy;
+     }
+     VideoCore::Timeline::SubLap(VideoCore::Timeline::SvIdx);
+@@ -1042,6 +1484,18 @@
+     state.Apply();
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DApply);
+     curr_shader_manager->UploadDirectFSUniforms(fs_data, state);
++    if (curr_shader_manager->DirectVSCheckDue()) [[unlikely]] {
++        // PEEL_GL_VS_DIRECT_UNIFORMS=2 check: what the program holds is compared with the float
++        // uniforms taken afresh from the PICA registers (the source of the vs_pica block, which
++        // UploadUniforms above has brought up to date for this draw), not with vs_direct_f
++        VSPicaUniformData vs_check;
++        vs_check.SetFromRegs(pica.vs_setup);
++        curr_shader_manager->UploadDirectVSUniforms(vs_direct_f.data(), vs_direct_generation,
++                                                    state, vs_check.f.data());
++    } else {
++        curr_shader_manager->UploadDirectVSUniforms(vs_direct_f.data(), vs_direct_generation,
++                                                    state, nullptr);
++    }
+     VideoCore::Timeline::SubLap(VideoCore::Timeline::SuDfs);
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DUni);
+ 
+@@ -1071,7 +1525,14 @@
+         }
+         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvMap);
+-        RingCopy(buffer_ptr, index_data, index_buffer_size);
++        {
++            const bool vc_measure = VertexCacheMode() == 3;
++            const u64 vc_t1 = vc_measure ? VertexCopyNow() : 0;
++            RingCopy(buffer_ptr, index_data, index_buffer_size);
++            if (vc_measure) {
++                g_vcm.s[1].copy_ns += VertexCopyNow() - vc_t1;
++            }
++        }
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvIcopy);
+         VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CIBytes, index_buffer_size);
+         index_buffer.Unmap(index_buffer_size);
+@@ -1130,9 +1591,28 @@
+          (has_stencil && state.stencil.test_enabled));
+ 
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DOther);
+-    const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
++    bool attach_color = using_color_fb;
++    bool attach_depth = using_depth_fb;
++    const int keep_mode = KeepAttachmentsMode();
++    if (keep_mode != 0) [[unlikely]] {
++        ChooseKeptAttachments(shadow_rendering, using_color_fb, using_depth_fb, attach_color,
++                              attach_depth);
++    }
++    auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb, false,
++                                                      attach_color && !using_color_fb,
++                                                      attach_depth && !using_depth_fb);
+     VideoCore::Timeline::DrawMark(VideoCore::Timeline::DSurf);
+     const Framebuffer* framebuffer = fb_helper.Framebuffer();
++    // (What the cache found: it attaches a kept buffer only as a surface already there)
++    const bool kept_one = (!using_color_fb && framebuffer->color_id) ||
++                          (!using_depth_fb && framebuffer->depth_id);
++    if (kept_one) {
++        // What stays attached only to keep the pass going is not drawn to
++        fb_helper.SetWrittenAttachments(using_color_fb, using_depth_fb);
++    }
++    if (keep_mode != 0) [[unlikely]] {
++        NoteKeptAttachments(framebuffer, kept_one);
++    }
+     if (!framebuffer->color_id && framebuffer->shadow_rendering) {
+         return true;
+     }
+@@ -1145,8 +1625,10 @@
+     // (AZAHAR_GL_ASYNC_SHADERS=3: a draw is left out for want of its program only if it goes to
+     // a target the game draws to frame after frame - a screen, one of its two or three buffers. What is drawn to a target once -
+     // a texture the game makes and keeps - is waited for, or it would stay as it came out.)
++    // (Only a draw that writes the color target: a color target kept attached by
++    // PEEL_GL_KEEP_ATTACHMENTS under a depth/stencil-only draw is not drawn to)
+     draw_may_skip = false;
+-    if (curr_shader_manager->SkipsDrawsWhenBusy() && framebuffer->color_id) {
++    if (curr_shader_manager->SkipsDrawsWhenBusy() && using_color_fb && framebuffer->color_id) {
+         const u32 address = regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress();
+         TargetRun& run = target_runs.try_emplace(address, TargetRun{frame_number, frame_number})
+                              .first->second;
+@@ -1311,6 +1793,10 @@
+ 
+     vertex_batch.clear();
+ 
++    if (keep_mode == 2 && kept_one) [[unlikely]] {
++        CheckKeptDraw();
++    }
++
+     if (PassStats::mode == 3) [[unlikely]] {
+         const auto& merger = regs.framebuffer.output_merger;
+         const auto textures = regs.texturing.GetTextures();
+@@ -1487,6 +1973,182 @@
+     return true;
+ }
+ 
++void RasterizerOpenGL::ChooseKeptAttachments(bool shadow_rendering, bool needs_color,
++                                             bool needs_depth, bool& attach_color,
++                                             bool& attach_depth) {
++    // A draw with colour writes off is drawn to a framebuffer with only the depth buffer, one
++    // that neither tests nor writes depth to one with only the colour buffer. Between draws
++    // that go to the same buffers that changes the framebuffer, and a tiler GPU ends its pass
++    // there: what has been drawn is stored, and the next pass loads it all again. Here an
++    // attachment the draw before had stays attached while the buffers are the same; the
++    // write masks and the depth and stencil state already keep the draw from changing it.
++    const auto& config = regs.framebuffer.framebuffer;
++    KeptTarget now{};
++    now.color_addr = config.GetColorBufferPhysicalAddress();
++    now.depth_addr = config.GetDepthBufferPhysicalAddress();
++    now.width = config.GetWidth();
++    now.height = config.GetHeight();
++    now.color_format = static_cast<u32>(config.color_format.Value());
++    now.depth_format = static_cast<u32>(config.depth_format.Value());
++
++    const bool same = kept_target.valid && !shadow_rendering && (needs_color || needs_depth) &&
++                      kept_target.color_addr == now.color_addr &&
++                      kept_target.depth_addr == now.depth_addr &&
++                      kept_target.width == now.width && kept_target.height == now.height &&
++                      kept_target.color_format == now.color_format &&
++                      kept_target.depth_format == now.depth_format;
++    if (same) {
++        bool add_color = !needs_color && kept_target.color && now.color_addr != 0 &&
++                         kept_target.color_end > kept_target.color_begin;
++        bool add_depth = !needs_depth && kept_target.depth && now.depth_addr != 0 &&
++                         kept_target.depth_end > kept_target.depth_begin;
++        if (add_color || add_depth) {
++            ++kept_stats.candidates;
++            // Colour and depth in the same memory: both attached would be drawn over each other
++            const PAddr color_end = now.color_addr + now.width * now.height * 4;
++            const PAddr depth_end = now.depth_addr + now.width * now.height * 4;
++            const bool aliased = now.color_addr < depth_end && now.depth_addr < color_end;
++            if (aliased) {
++                ++kept_stats.aliased;
++                add_color = add_depth = false;
++            } else if ((add_color &&
++                        SampledInRange(kept_target.color_begin, kept_target.color_end)) ||
++                       (add_depth &&
++                        SampledInRange(kept_target.depth_begin, kept_target.depth_end))) {
++                // A buffer the draw also reads as a texture is not attached as well (feedback)
++                ++kept_stats.sampled;
++                add_color = add_depth = false;
++            }
++        }
++        attach_color = needs_color || add_color;
++        attach_depth = needs_depth || add_depth;
++    }
++
++    const PAddr color_begin = same ? kept_target.color_begin : 0;
++    const PAddr color_end = same ? kept_target.color_end : 0;
++    const PAddr depth_begin = same ? kept_target.depth_begin : 0;
++    const PAddr depth_end = same ? kept_target.depth_end : 0;
++    const VideoCore::SurfaceId color_id = same ? kept_target.color_id : VideoCore::SurfaceId{};
++    const VideoCore::SurfaceId depth_id = same ? kept_target.depth_id : VideoCore::SurfaceId{};
++    kept_target = now;
++    kept_target.color_id = color_id;
++    kept_target.depth_id = depth_id;
++    kept_target.valid = !shadow_rendering;
++    kept_target.color = attach_color;
++    kept_target.depth = attach_depth;
++    kept_target.color_begin = color_begin;
++    kept_target.color_end = color_end;
++    kept_target.depth_begin = depth_begin;
++    kept_target.depth_end = depth_end;
++}
++
++bool RasterizerOpenGL::SampledInRange(PAddr begin, PAddr end) const {
++    using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
++    using CubeFace = Pica::TexturingRegs::CubeFace;
++    const auto overlaps = [&](PAddr addr, u32 size) {
++        return addr < end && begin < addr + size;
++    };
++    const auto textures = regs.texturing.GetTextures();
++    for (u32 index = 0; index < textures.size(); ++index) {
++        const auto& texture = textures[index];
++        if (!texture.enabled) {
++            continue;
++        }
++        // An upper bound: 32 bits a texel, and as much again for the smaller levels
++        const u32 size = texture.config.width * texture.config.height * 4 * 2;
++        const auto type = texture.config.type.Value();
++        if (index == 0 &&
++            (type == TextureType::TextureCube || type == TextureType::ShadowCube)) {
++            for (const CubeFace face :
++                 {CubeFace::PositiveX, CubeFace::NegativeX, CubeFace::PositiveY,
++                  CubeFace::NegativeY, CubeFace::PositiveZ, CubeFace::NegativeZ}) {
++                if (overlaps(regs.texturing.GetCubePhysicalAddress(face), size)) {
++                    return true;
++                }
++            }
++            continue;
++        }
++        if (overlaps(texture.config.GetPhysicalAddress(), size)) {
++            return true;
++        }
++    }
++    return false;
++}
++
++void RasterizerOpenGL::NoteKeptAttachments(const Framebuffer* framebuffer, bool kept_one) {
++    // Where the surfaces now attached lie: what a later draw must not sample while one of
++    // them stays attached for it
++    const auto range = [&](VideoCore::SurfaceId id, PAddr& begin, PAddr& end) {
++        if (id) {
++            const Surface& surface = res_cache.GetSurface(id);
++            begin = surface.addr;
++            end = surface.end;
++        } else {
++            begin = end = 0;
++        }
++    };
++    if (kept_one && ((kept_target.color && kept_target.color_id &&
++                      framebuffer->color_id != kept_target.color_id) ||
++                     (kept_target.depth && kept_target.depth_id &&
++                      framebuffer->depth_id != kept_target.depth_id))) {
++        // Kept, but not as the same surface as the draw before (a change of scale): worth
++        // knowing about, as it costs a copy
++        if (kept_stats.other_surface++ < 8) {
++            // (The surfaces of the draw before may be gone: only their slots are shown)
++            const auto describe = [&](VideoCore::SurfaceId id) {
++                if (!id) {
++                    return std::string{"none"};
++                }
++                const Surface& s = res_cache.GetSurface(id);
++                return fmt::format("#{} {:08X}-{:08X} {}x{} half {}{} reduced {}", id.index,
++                                   s.addr, s.end, s.width, s.height, s.half_scale_x,
++                                   s.half_scale_y, s.reduced_scale);
++            };
++            LOG_INFO(Render_OpenGL,
++                     "Kept attachments: other surface (depth test {}, red write {}), colour #{} -> "
++                     "{}, depth #{} -> {}",
++                     regs.framebuffer.output_merger.depth_test_enable.Value(),
++                     state.color_mask.red_enabled, kept_target.color_id.index,
++                     describe(framebuffer->color_id), kept_target.depth_id.index,
++                     describe(framebuffer->depth_id));
++        }
++    }
++    kept_target.color_id = framebuffer->color_id;
++    kept_target.depth_id = framebuffer->depth_id;
++    range(framebuffer->color_id, kept_target.color_begin, kept_target.color_end);
++    range(framebuffer->depth_id, kept_target.depth_begin, kept_target.depth_end);
++    // What was asked for and not found (no surface) is not attached
++    kept_target.color = kept_target.color && framebuffer->color_id;
++    kept_target.depth = kept_target.depth && framebuffer->depth_id;
++
++    ++kept_stats.draws;
++    if (kept_one) {
++        ++kept_stats.kept;
++    }
++    if (kept_stats.draws % 20000 == 0) {
++        LOG_INFO(Render_OpenGL,
++                 "Kept attachments: {} of {} draws (candidates {}, sampled {}, aliased {}, "
++                 "other surface {}, GL errors {}, incomplete {})",
++                 kept_stats.kept, kept_stats.draws, kept_stats.candidates, kept_stats.sampled,
++                 kept_stats.aliased, kept_stats.other_surface, kept_stats.gl_errors,
++                 kept_stats.incomplete);
++    }
++}
++
++void RasterizerOpenGL::CheckKeptDraw() {
++    const GLenum status = glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER);
++    if (status != GL_FRAMEBUFFER_COMPLETE) {
++        if (kept_stats.incomplete++ < 8) {
++            LOG_ERROR(Render_OpenGL, "Kept attachments: framebuffer incomplete 0x{:X}", status);
++        }
++    }
++    for (GLenum error = glGetError(); error != GL_NO_ERROR; error = glGetError()) {
++        if (kept_stats.gl_errors++ < 8) {
++            LOG_ERROR(Render_OpenGL, "Kept attachments: GL error 0x{:X} after a draw", error);
++        }
++    }
++}
++
+ void RasterizerOpenGL::UnbindSpecial() {
+     state.texture_units[0].texture_2d = 0;
+     state.texture_units[0].target = GL_TEXTURE_2D;
+@@ -1539,6 +2201,9 @@
+ }
+ 
+ void RasterizerOpenGL::InvalidateRegion(PAddr addr, u32 size) {
++    if (VertexCacheMode() != 0) {
++        memory.VertexCacheTouch(addr, size, 4);
++    }
+     if (NothingToDoFromOtherThread(addr, size, true)) {
+         return;
+     }
+@@ -1547,6 +2212,9 @@
+ }
+ 
+ void RasterizerOpenGL::FlushAndInvalidateRegion(PAddr addr, u32 size) {
++    if (VertexCacheMode() != 0) {
++        memory.VertexCacheTouch(addr, size, 4);
++    }
+     if (NothingToDoFromOtherThread(addr, size, true)) {
+         VideoCore::FrameLiveness::NoteGuestRead(addr, size);
+         return;
+@@ -1558,6 +2226,7 @@
+ 
+ void RasterizerOpenGL::ClearAll(bool flush) {
+     GL_THREAD_HOP(ClearAll(flush));
++    vcache_map.clear();
+     res_cache.ClearAll(flush);
+ }
+ 
+@@ -1852,6 +2521,20 @@
+     if (sync_vs_pica || invalidate) {
+         VSPicaUniformData vs_uniforms;
+         vs_uniforms.SetFromRegs(pica.vs_setup);
++        const bool direct_vs = curr_shader_manager->DirectVSUniformsOn();
++        const bool vs_f_moved =
++            direct_vs && std::memcmp(vs_direct_f.data(), vs_uniforms.f.data(),
++                                     sizeof(vs_direct_f)) != 0;
++        // PEEL_GL_VS_DIRECT_UNIFORMS: what the programs' peel_vs_f are to hold (each is given it
++        // at its next draw, see UploadDirectVSUniforms). The block stays as it is, for the reads
++        // relative to an address register. This must follow every write of the block, not only
++        // the accelerated syncs: the write below clears uniforms_dirty, so after a ring recycle
++        // at a draw that is not accelerated no later draw would bring peel_vs_f up to date (D1).
++        // The generation only moves when the values do, so programs re-send nothing otherwise.
++        if (vs_f_moved) {
++            vs_direct_f = vs_uniforms.f;
++            vs_direct_generation++;
++        }
+         std::memcpy(uniforms + used_bytes, &vs_uniforms, sizeof(vs_uniforms));
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SuUboCopy);
+         glBindBufferRange(GL_UNIFORM_BUFFER, UniformBindings::VSPicaData,
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_rasterizer.h b/src/video_core/renderer_opengl/gl_rasterizer.h
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-08 07:06:31.693945287 +0000
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h	2026-12-09 01:23:32.142521384 +0000
+@@ -97,6 +97,40 @@
+     /// Makes a temporary copy of the framebuffer if a feedback loop is detected
+     bool IsFeedbackLoop(u32 texture_index, const Framebuffer* framebuffer, Surface& surface);
+ 
++    /// PEEL_GL_KEEP_ATTACHMENTS: which attachments a draw gets, given the ones it needs
++    void ChooseKeptAttachments(bool shadow_rendering, bool needs_color, bool needs_depth,
++                               bool& attach_color, bool& attach_depth);
++    /// Whether a texture of the draw may lie in [begin, end)
++    bool SampledInRange(PAddr begin, PAddr end) const;
++    /// Records the surfaces the draw got
++    void NoteKeptAttachments(const Framebuffer* framebuffer, bool kept_one);
++    /// PEEL_GL_KEEP_ATTACHMENTS=2: GL errors and framebuffer completeness after a kept draw
++    void CheckKeptDraw();
++    /// The buffers of the draw before and what it had attached
++    struct KeptTarget {
++        bool valid = false;
++        bool color = false;
++        bool depth = false;
++        PAddr color_addr = 0;
++        PAddr depth_addr = 0;
++        u32 width = 0;
++        u32 height = 0;
++        u32 color_format = 0;
++        u32 depth_format = 0;
++        PAddr color_begin = 0;
++        PAddr color_end = 0;
++        PAddr depth_begin = 0;
++        PAddr depth_end = 0;
++        VideoCore::SurfaceId color_id{};
++        VideoCore::SurfaceId depth_id{};
++    };
++    KeptTarget kept_target;
++    struct KeptStats {
++        u64 draws = 0, kept = 0, candidates = 0, sampled = 0, aliased = 0, other_surface = 0;
++        u64 gl_errors = 0, incomplete = 0;
++    };
++    KeptStats kept_stats;
++
+     /// Unbinds all special texture unit 0 texture configurations
+     void UnbindSpecial();
+ 
+@@ -170,6 +204,27 @@
+         u64 win_copy_bytes = 0, win_copy_ns = 0, win_hit_bytes = 0, win_cost_ns = 0;
+     };
+     std::array<VertexCopyEntry, 64> vertex_copy{};
++    /// PEEL_GL_VERTEX_CACHE=1/2: vertex data kept from draw to draw in a buffer of its own,
++    /// by address and size, for as long as the stamp of its pages stays the same (see
++    /// Memory::MemorySystem::VertexCacheStamp). Space is handed out from the start of the
++    /// buffer and never written twice; once it is used up, everything is dropped and a new
++    /// buffer takes its place. The full one is kept until the frame is done (TickFrame):
++    /// earlier loaders of the draw at hand point into it. One at a time: a second renewal in
++    /// the same frame waits for that, the stream buffer meanwhile.
++    struct VertexCacheEntry {
++        GLintptr offset = 0;
++        u64 stamp = 0;
++        u32 last_frame = 0;
++    };
++    OGLBuffer vcache_buffer;
++    OGLBuffer vcache_retired;
++    u8* vcache_ptr = nullptr;
++    GLsizeiptr vcache_size = 0;
++    GLintptr vcache_pos = 0;
++    bool vcache_failed = false;
++    std::unordered_map<u64, VertexCacheEntry> vcache_map;
++    /// A new buffer (the first, or one in place of a full one); false if there is none
++    bool VertexCacheRenew();
+     std::size_t vertex_copy_bytes = 0;
+     VertexCopyStats vertex_copy_stats;
+     void DropVertexCopies();
+@@ -200,6 +255,11 @@
+     std::size_t uniform_size_aligned_vs;
+     std::size_t uniform_size_aligned_fs;
+ 
++    /// PEEL_GL_VS_DIRECT_UNIFORMS: the float uniforms of the vertex shader as they were last
++    /// taken (VSPicaUniformData::f), and a count that changes whenever they are taken again
++    std::array<Common::Vec4f, 97> vs_direct_f{};
++    u64 vs_direct_generation = 0;
++
+     OGLTexture texture_buffer_lut_lf;
+     OGLTexture texture_buffer_lut_rg;
+     OGLTexture texture_buffer_lut_rgba;
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_shader_manager.cpp b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp	2026-12-08 07:06:31.704063224 +0000
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp	2026-12-09 01:23:32.164982005 +0000
+@@ -164,13 +164,49 @@
+     return enabled && !(half_combiners && driver.IsOpenGLES());
+ }
+ 
++// PEEL_GL_VS_DIRECT_UNIFORMS (GLES only): the float uniforms a programmable vertex shader reads at
++// a fixed index come from an ordinary uniform array (peel_vs_f) that UploadDirectVSUniforms keeps
++// up to date, so the driver can push them into fast uniform registers instead of every vertex
++// reading them from the vs_pica_data block in memory. Reads relative to an address register stay
++// with the block. 1: on; 2: on, and counted, checked now and then and logged. Anything else: off,
++// exactly as before. The shaders differ, so they have a disk cache file of their own
++// ("-directvs1").
++static int DirectVSUniforms(const Driver& driver) {
++    static const int mode = [] {
++        const char* value = std::getenv("PEEL_GL_VS_DIRECT_UNIFORMS");
++        if (value == nullptr || value[0] == '\0' || value[1] != '\0') {
++            return 0;
++        }
++        return value[0] == '1' ? 1 : (value[0] == '2' ? 2 : 0);
++    }();
++    return driver.IsOpenGLES() ? mode : 0;
++}
++
++// PEEL_GL_VS_STRAIGHT_JUMPS=1: vertex shader subroutines whose jumps are all known during
++// translation are written as straight code, not as a loop around a switch (see
++// GLSL::DecompileProgram). The same results from other shaders: their own disk cache file
++// ("-straight").
++static bool StraightJumps() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("PEEL_GL_VS_STRAIGHT_JUMPS");
++        const bool on = value && std::strcmp(value, "1") == 0;
++        if (on) {
++            LOG_INFO(Render_OpenGL, "Vertex shader jumps known during translation: straight code");
++        }
++        return on;
++    }();
++    return enabled;
++}
++
+ static std::string DiskCacheFileSuffix(const Driver& driver) {
+-    return fmt::format("{}{}{}{}{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
++    return fmt::format("{}{}{}{}{}{}{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
+                        half_combiners && driver.IsOpenGLES() ? "-half" : "",
+                        InlineBranches() ? "-inline" : "", UseLightBounds(driver) ? "-lightbounds" : "",
+                        FoldBlackTev(driver) ? "-blacktev" : "",
+                        DirectFSUniforms(driver) ? "-directfs3" : "",
+-                       TevReroundSkip(driver) ? "-reround" : "");
++                       TevReroundSkip(driver) ? "-reround" : "",
++                       DirectVSUniforms(driver) != 0 ? "-directvs1" : "",
++                       StraightJumps() ? "-straight" : "");
+ }
+ 
+ static u64 GetUniqueIdentifier(const Pica::RegsInternal& regs, const ProgramCode& code) {
+@@ -743,6 +779,19 @@
+         if (separable) {
+             pipeline.Create();
+         }
++        vs_direct_mode = DirectVSUniforms(driver);
++        if (const char* every = std::getenv("PEEL_GL_VS_DIRECT_CHECK_EVERY")) {
++            const unsigned long long value = std::strtoull(every, nullptr, 10);
++            if (value != 0) {
++                vs_direct_check_every = value;
++            }
++        }
++        if (vs_direct_mode != 0) {
++            LOG_INFO(Render_OpenGL,
++                     "PEEL_GL_VS_DIRECT_UNIFORMS={}: vertex shader float uniforms at fixed indices "
++                     "are ordinary uniforms",
++                     vs_direct_mode);
++        }
+         usage_path = FileUtil::SanitizePath(
+             FileUtil::GetUserPath(FileUtil::UserPath::ShaderDir) + DIR_SEP "opengl" DIR_SEP
+             "precompiled" DIR_SEP "conventional" DIR_SEP +
+@@ -848,6 +897,37 @@
+     };
+     FsDeltaStats fs_delta;
+ 
++    /// PEEL_GL_VS_DIRECT_UNIFORMS (0: off, 1: on, 2: on with counts and checks)
++    int vs_direct_mode = 0;
++    /// Mode 2: every how many draws the program's values are read back and compared with the
++    /// PICA registers (PEEL_GL_VS_DIRECT_CHECK_EVERY, default 127)
++    u64 vs_direct_check_every = 127;
++    /// What each program drawn with holds of peel_vs_f, valid while OGLProgram::Deletions()
++    /// stays at vs_direct_deletions
++    struct VsDirectProgram {
++        GLint location = -1;
++        /// Active elements of peel_vs_f (the highest index the shader reads plus one)
++        GLint elements = 0;
++        /// Element i is at location + i (so a part of the array can be sent on its own)
++        bool consecutive = false;
++        /// The generation of the data last sent (~0: nothing sent yet)
++        u64 generation = ~u64{0};
++        /// What was last sent (not kept for more than VS_DIRECT_KEPT_MAX programs)
++        std::unique_ptr<Common::Vec4f[]> last;
++    };
++    std::unordered_map<GLuint, VsDirectProgram> vs_direct_programs;
++    u32 vs_direct_deletions = 0;
++    GLuint vs_direct_last_program = 0;
++    VsDirectProgram* vs_direct_last = nullptr;
++    u32 vs_direct_kept = 0;
++    struct VsDirectStats {
++        u64 draws{}, data_changed{}, program_changed{}, without{}, current{}, uploads{}, calls{},
++            vec4{}, full{}, unchanged{}, verified{}, mismatches{}, reg_checked{}, reg_mismatches{};
++        u64 prev_generation = ~u64{0};
++        GLuint prev_program = 0;
++    };
++    VsDirectStats vs_direct_stats;
++
+     std::unique_ptr<GLESStageBinaryCache> stage_binary_cache;
+     ProgrammableVertexShaders programmable_vertex_shaders;
+     TrivialVertexShader trivial_vertex_shader;
+@@ -1614,6 +1694,8 @@
+         res.sanitize_mul = accurate_mul;
+         res.separable_shader = separable;
+         res.inline_branches = InlineBranches();
++        res.direct_uniforms = vs_direct_mode != 0;
++        res.straight_jumps = StraightJumps();
+         res.load_flags.fill(AttribLoadFlags::Float);
+ 
+         return res;
+@@ -2020,6 +2102,193 @@
+     }
+ }
+ 
++namespace {
++/// PEEL_GL_VS_DIRECT_UNIFORMS: programs whose last upload is kept (at most 97 * 16 bytes each)
++constexpr u32 VS_DIRECT_KEPT_MAX = 256;
++/// PEEL_GL_VS_DIRECT_UNIFORMS=2: every how many uploads the uniforms are read back (against the
++/// data given), and every how many draws the counts are logged
++constexpr u64 VS_DIRECT_VERIFY_EVERY = 127;
++constexpr u64 VS_DIRECT_REPORT_EVERY = 20000;
++} // namespace
++
++bool ShaderProgramManager::DirectVSUniformsOn() const {
++    return impl->vs_direct_mode != 0;
++}
++
++bool ShaderProgramManager::DirectVSCheckDue() const {
++    return impl->vs_direct_mode == 2 &&
++           (impl->vs_direct_stats.draws + 1) % impl->vs_direct_check_every == 0;
++}
++
++void ShaderProgramManager::UploadDirectVSUniforms(const Common::Vec4f* data, u64 generation,
++                                                  const OpenGLState& state,
++                                                  const Common::Vec4f* reference) {
++    if (impl->vs_direct_mode == 0) return;
++    const GLuint program = state.draw.shader_program ? state.draw.shader_program : impl->current.vs;
++    if (!program) return;
++    auto& st = impl->vs_direct_stats;
++    const bool count = impl->vs_direct_mode == 2;
++    if (count) [[unlikely]] {
++        st.draws++;
++        st.data_changed += generation != st.prev_generation;
++        st.program_changed += program != st.prev_program;
++        st.prev_generation = generation;
++        st.prev_program = program;
++        if (st.draws % VS_DIRECT_REPORT_EVERY == 0) {
++            // (Counts of the draws before this one)
++            LOG_INFO(Render_OpenGL,
++                     "VS_DIRECT_UNIFORMS: {} draws, data changed since the draw before in {}, "
++                     "program changed in {}, no peel_vs_f {}, already current {}, uploads {} "
++                     "(unchanged {}, full {}), glProgramUniform4fv calls {}, vec4 sent {}, "
++                     "programs {} kept {}, read back {}, mismatches {}, checked against the "
++                     "registers {}, register mismatches {}",
++                     st.draws, st.data_changed, st.program_changed, st.without, st.current,
++                     st.uploads, st.unchanged, st.full, st.calls, st.vec4,
++                     impl->vs_direct_programs.size(), impl->vs_direct_kept, st.verified,
++                     st.mismatches, st.reg_checked, st.reg_mismatches);
++        }
++    }
++    // As with the fragment uniforms: a deleted program's handle may come back for a new one, so
++    // whenever any program has been deleted, all that is kept is dropped.
++    const u32 deletions = OGLProgram::Deletions();
++    if (deletions != impl->vs_direct_deletions) {
++        impl->vs_direct_programs.clear();
++        impl->vs_direct_deletions = deletions;
++        impl->vs_direct_last_program = 0;
++        impl->vs_direct_last = nullptr;
++        impl->vs_direct_kept = 0;
++    }
++    Impl::VsDirectProgram* entry = impl->vs_direct_last;
++    if (program != impl->vs_direct_last_program || entry == nullptr) {
++        auto [found, is_new] = impl->vs_direct_programs.try_emplace(program);
++        // (References into an unordered_map stay valid when other entries are added)
++        entry = &found->second;
++        impl->vs_direct_last_program = program;
++        impl->vs_direct_last = entry;
++        if (is_new) {
++            entry->location = glGetUniformLocation(program, "peel_vs_f[0]");
++            if (entry->location >= 0) {
++                const GLchar* const name = "peel_vs_f[0]";
++                GLuint index = GL_INVALID_INDEX;
++                glGetUniformIndices(program, 1, &name, &index);
++                GLint size = 0;
++                if (index != GL_INVALID_INDEX) {
++                    glGetActiveUniformsiv(program, 1, &index, GL_UNIFORM_SIZE, &size);
++                }
++                // (97: the float uniforms and the (1, 1, 1, 1) after them, all there is)
++                entry->elements = std::clamp<GLint>(size, 1, 97);
++                entry->consecutive = true;
++                if (entry->elements > 1) {
++                    char last[32];
++                    std::snprintf(last, sizeof(last), "peel_vs_f[%d]", entry->elements - 1);
++                    entry->consecutive =
++                        glGetUniformLocation(program, last) == entry->location + entry->elements - 1;
++                }
++            }
++        }
++    }
++    if (entry->location < 0) {
++        // (A shader that reads no float uniform at a fixed index, or a program without one)
++        if (count) [[unlikely]] st.without++;
++        return;
++    }
++    const GLint elements = entry->elements;
++    static_assert(sizeof(Common::Vec4f) == 16);
++
++    // Reads back what the program holds and compares it with `expected`; on a difference it
++    // logs (the first 20), counts and puts `expected` in the program. Returns false on a
++    // difference.
++    const auto check_against = [&](const Common::Vec4f* expected, u64& mismatches,
++                                   const char* what) {
++        const GLfloat* const want = reinterpret_cast<const GLfloat*>(expected);
++        // (Only the first element where the elements are not known to be at consecutive
++        // locations)
++        const GLint check = entry->consecutive ? elements : 1;
++        for (GLint i = 0; i < check; ++i) {
++            GLfloat held[4]{};
++            glGetUniformfv(program, entry->location + i, held);
++            if (std::memcmp(held, want + i * 4, sizeof(held)) != 0) {
++                if (++mismatches <= 20) {
++                    LOG_ERROR(Render_OpenGL,
++                              "VS_DIRECT_UNIFORMS check against {}: program {} element {} of {} "
++                              "holds ({}, {}, {}, {}), should be ({}, {}, {}, {}) (draw {}, "
++                              "generation {})",
++                              what, program, i, elements, held[0], held[1], held[2], held[3],
++                              want[i * 4], want[i * 4 + 1], want[i * 4 + 2], want[i * 4 + 3],
++                              st.draws, generation);
++                }
++                glProgramUniform4fv(program, entry->location, elements, want);
++                if (entry->last) {
++                    std::memcpy(entry->last.get(), expected, elements * sizeof(Common::Vec4f));
++                }
++                return false;
++            }
++        }
++        return true;
++    };
++
++    if (entry->generation == generation) {
++        // The program holds this data already
++        if (count) [[unlikely]] st.current++;
++    } else {
++        entry->generation = generation;
++        const GLfloat* const words = reinterpret_cast<const GLfloat*>(data);
++        if (count) [[unlikely]] st.uploads++;
++        if (!entry->last) {
++            glProgramUniform4fv(program, entry->location, elements, words);
++            if (count) [[unlikely]] {
++                st.calls++;
++                st.full++;
++                st.vec4 += elements;
++            }
++            if (impl->vs_direct_kept < VS_DIRECT_KEPT_MAX) {
++                entry->last.reset(new Common::Vec4f[elements]);
++                std::memcpy(entry->last.get(), data, elements * sizeof(Common::Vec4f));
++                impl->vs_direct_kept++;
++            }
++        } else {
++            PeelSwitch::DirtyRun runs[PeelSwitch::MAX_DIRTY_RUNS];
++            const int n = PeelSwitch::DirtyRuns(data, entry->last.get(), elements, runs);
++            if (n == 0) {
++                if (count) [[unlikely]] st.unchanged++;
++            } else if (!entry->consecutive) {
++                glProgramUniform4fv(program, entry->location, elements, words);
++                std::memcpy(entry->last.get(), data, elements * sizeof(Common::Vec4f));
++                if (count) [[unlikely]] {
++                    st.calls++;
++                    st.full++;
++                    st.vec4 += elements;
++                }
++            } else {
++                for (int i = 0; i < n; ++i) {
++                    const int first = runs[i].first;
++                    glProgramUniform4fv(program, entry->location + first, runs[i].count,
++                                        words + first * 4);
++                    std::memcpy(entry->last.get() + first, data + first,
++                                runs[i].count * sizeof(Common::Vec4f));
++                    if (count) [[unlikely]] {
++                        st.calls++;
++                        st.vec4 += runs[i].count;
++                    }
++                }
++            }
++        }
++        if (count && st.uploads % VS_DIRECT_VERIFY_EVERY == 0) [[unlikely]] {
++            // The upload bookkeeping: every active element the program holds must be the data
++            // given (this cannot see data that is itself out of date, see below)
++            st.verified++;
++            check_against(data, st.mismatches, "the data given");
++        }
++    }
++    if (count && reference != nullptr) [[unlikely]] {
++        // At any draw, uploaded now or not: every active element the program holds must be the
++        // float uniforms as the PICA registers have them now, the source the vs_pica block is
++        // written from (catches a stale `data`/`generation`, e.g. D1)
++        st.reg_checked++;
++        check_against(reference, st.reg_mismatches, "the PICA registers");
++    }
++}
++
+ u64 ShaderProgramManager::GetProgramID() const {
+     return impl->disk_cache.GetProgramID();
+ }
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_shader_manager.h b/src/video_core/renderer_opengl/gl_shader_manager.h
+--- a/src/video_core/renderer_opengl/gl_shader_manager.h	2026-12-08 07:06:19.076353421 +0000
++++ b/src/video_core/renderer_opengl/gl_shader_manager.h	2026-12-09 01:23:32.111281294 +0000
+@@ -5,6 +5,7 @@
+ #pragma once
+ 
+ #include <memory>
++#include "common/vector_math.h"
+ #include "video_core/rasterizer_interface.h"
+ 
+ namespace Frontend {
+@@ -82,6 +83,22 @@
+     /// cand10: true when the fragment uniform data is delivered through ordinary uniforms, so no
+     /// program reads the fs_data uniform block (PEEL_GL_FS_UBO_SKIP relies on it)
+     [[nodiscard]] bool DirectFSUniformsOn() const;
++
++    /// PEEL_GL_VS_DIRECT_UNIFORMS: true when programmable vertex shaders read their float uniforms
++    /// at fixed indices from the ordinary uniform array peel_vs_f
++    [[nodiscard]] bool DirectVSUniformsOn() const;
++    /// PEEL_GL_VS_DIRECT_UNIFORMS: gives the program of the draw (after ApplyTo and
++    /// OpenGLState::Apply) the float uniforms `data` (97 elements, as in VSPicaUniformData::f),
++    /// unless it holds them already: `generation` changes whenever the data does.
++    /// `reference` (only when DirectVSCheckDue() said so, else nullptr): the same 97 float
++    /// uniforms taken afresh from the PICA registers; the values the program then holds are read
++    /// back and compared with these (mode 2)
++    void UploadDirectVSUniforms(const Common::Vec4f* data, u64 generation,
++                                const OpenGLState& state, const Common::Vec4f* reference);
++    /// PEEL_GL_VS_DIRECT_UNIFORMS=2: true when the next UploadDirectVSUniforms call checks the
++    /// program's values against a reference (every PEEL_GL_VS_DIRECT_CHECK_EVERY draws, 127 if
++    /// not set)
++    [[nodiscard]] bool DirectVSCheckDue() const;
+     /// cand10 (PEEL_GL_FS_UBO_SKIP=2): programs looked at, and how many of them still have fs_data
+     static void FsBlockCheckCounts(u32& programs, u32& with_block);
+ 
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/shader/generator/glsl_shader_decompiler.cpp b/src/video_core/shader/generator/glsl_shader_decompiler.cpp
+--- a/src/video_core/shader/generator/glsl_shader_decompiler.cpp	2026-12-03 13:12:08.000000000 +0000
++++ b/src/video_core/shader/generator/glsl_shader_decompiler.cpp	2026-12-09 01:23:32.163573867 +0000
+@@ -272,6 +272,23 @@
+         return std::move(shader_source);
+     }
+ 
++    std::size_t Size() const {
++        return shader_source.size();
++    }
++
++    std::string Slice(std::size_t begin, std::size_t end) const {
++        return shader_source.substr(begin, end - begin);
++    }
++
++    /// Drops what was written from the given size on, to write something else in its place.
++    void Truncate(std::size_t size) {
++        shader_source.resize(size);
++    }
++
++    void AddRaw(std::string_view text) {
++        shader_source += text;
++    }
++
+     int scope = 0;
+ 
+ private:
+@@ -320,11 +337,12 @@
+     GLSLGenerator(const std::set<Subroutine>& subroutines, const ProgramCode& program_code,
+                   const SwizzleData& swizzle_data, u32 main_offset,
+                   const RegGetter& inputreg_getter, const RegGetter& outputreg_getter,
+-                  bool sanitize_mul, KnownBools known_bools, bool inline_branches)
++                  bool sanitize_mul, KnownBools known_bools, bool inline_branches,
++                  bool straight_jumps)
+         : subroutines(subroutines), program_code(program_code), swizzle_data(swizzle_data),
+           main_offset(main_offset), inputreg_getter(inputreg_getter),
+           outputreg_getter(outputreg_getter), sanitize_mul(sanitize_mul), known_bools(known_bools),
+-          inline_branches(inline_branches) {
++          inline_branches(inline_branches), straight_jumps(straight_jumps) {
+ 
+         Generate();
+     }
+@@ -334,6 +352,21 @@
+     }
+ 
+ private:
++    /// A "{ jmp_to = ...; break; }" written by a JMPC or JMPU
++    struct JumpWritten {
++        u32 target;
++        bool conditional;       ///< Inside an if on the condition or the bool uniform
++        int scope;              ///< Scope of the line
++        std::size_t text_begin; ///< Where the line starts in the shader written so far
++        std::size_t text_end;   ///< Where it ends
++    };
++
++    /// A case of a jmp_to dispatcher whose next step is known during translation
++    struct StraightBlock {
++        std::string code;           ///< Code of the case, without its final jump
++        std::optional<u32> jump_to; ///< Label it jumps to at the end; none: next case
++    };
++
+     /// Gets the Subroutine object corresponding to the specified address.
+     const Subroutine& GetSubroutine(u32 begin, u32 end) const {
+         auto iter = subroutines.find(Subroutine{begin, end});
+@@ -745,8 +778,11 @@
+             case OpCode::Id::JMPU: {
+                 if (const auto jumps = ResolveBoolTest(instr, known_bools)) {
+                     if (*jumps) {
++                        const std::size_t text_begin = shader.Size();
+                         shader.AddLine("{{ jmp_to = {}u; break; }}",
+                                        instr.flow_control.dest_offset.Value());
++                        jumps_written.push_back({instr.flow_control.dest_offset.Value(), false,
++                                                 shader.scope, text_begin, shader.Size()});
+                         // Nothing that follows runs, up to the next label.
+                         offset = PROGRAM_END - 1;
+                     }
+@@ -765,6 +801,8 @@
+                 ++shader.scope;
+                 shader.AddLine("{{ jmp_to = {}u; break; }}",
+                                instr.flow_control.dest_offset.Value());
++                jumps_written.push_back({instr.flow_control.dest_offset.Value(), true, shader.scope,
++                                         shader.Size(), shader.Size()});
+ 
+                 --shader.scope;
+                 shader.AddLine("}}");
+@@ -825,6 +863,7 @@
+                 const u32 else_offset = instr.flow_control.dest_offset;
+                 const u32 endif_offset =
+                     instr.flow_control.dest_offset + instr.flow_control.num_instructions;
++                blocks_written.emplace_back(if_offset, endif_offset);
+ 
+                 if (const auto first_branch = ResolveBoolTest(instr, known_bools)) {
+                     offset = endif_offset - 1;
+@@ -883,6 +922,7 @@
+                 ++shader.scope;
+ 
+                 auto& loop_sub = GetSubroutine(offset + 1, instr.flow_control.dest_offset + 1);
++                blocks_written.emplace_back(loop_sub.begin, loop_sub.end);
+                 CompileBranch(loop_sub);
+                 offset = instr.flow_control.dest_offset;
+ 
+@@ -930,6 +970,99 @@
+         return program_counter;
+     }
+ 
++    /**
++     * Keeps what the case of the given label in the jmp_to dispatcher just written does: its
++     * code without its final jump, and where it goes next, when that is known now. It is when
++     * the case wrote no jump at all (it falls through to the next case) or ends with a single
++     * jump that is always taken (its bool uniform is specialized), written in the case itself
++     * rather than in a branch. Returns false otherwise.
++     */
++    bool RecordStraightBlock(u32 label, std::size_t case_begin,
++                             std::map<u32, StraightBlock>& blocks) const {
++        StraightBlock block;
++        if (jumps_written.empty()) {
++            block.code = shader.Slice(case_begin, shader.Size());
++        } else {
++            const JumpWritten& jump = jumps_written.front();
++            if (jumps_written.size() != 1 || jump.conditional || jump.scope != shader.scope ||
++                jump.text_end != shader.Size()) {
++                return false;
++            }
++            block.code = shader.Slice(case_begin, jump.text_begin);
++            block.jump_to = jump.target;
++        }
++        blocks.emplace(label, std::move(block));
++        return true;
++    }
++
++    /**
++     * The code of a dispatcher whose every case is known (see RecordStraightBlock) without the
++     * dispatcher: the cases that run, in the order in which they run. Like the dispatcher, a
++     * case that does not jump goes on with the next case, the case after the last one and a
++     * jump to no case return false. A case run twice (a loop the dispatcher would never leave)
++     * gives nullopt, and the dispatcher stays.
++     */
++    std::optional<std::string> StraightCode(u32 begin, const std::set<u32>& labels,
++                                            const std::map<u32, StraightBlock>& blocks) const {
++        // Cases are written two scopes deeper (while, switch) than the function body.
++        const std::string case_indent(static_cast<std::size_t>(shader.scope + 2) * 4, ' ');
++        const std::string body_indent(static_cast<std::size_t>(shader.scope) * 4, ' ');
++        const std::string case_returns = "\n" + case_indent + "return true;\n";
++
++        std::string code;
++        std::string order;
++        std::set<u32> visited;
++        bool returns = false;
++        u32 label = begin;
++        while (true) {
++            const auto block = blocks.find(label);
++            if (block == blocks.end()) {
++                break;
++            }
++            if (!visited.insert(label).second) {
++                return std::nullopt;
++            }
++            order += fmt::format("{}{}", order.empty() ? "" : " ", label);
++            const std::string& block_code = block->second.code;
++            // Two scopes less indentation
++            std::size_t line_begin = 0;
++            while (line_begin < block_code.size()) {
++                std::size_t line_end = block_code.find('\n', line_begin);
++                line_end = line_end == std::string::npos ? block_code.size() : line_end + 1;
++                std::size_t skip = 0;
++                while (skip < 8 && line_begin + skip < line_end &&
++                       block_code[line_begin + skip] == ' ') {
++                    ++skip;
++                }
++                code.append(block_code, line_begin + skip, line_end - line_begin - skip);
++                line_begin = line_end;
++            }
++            if (block->second.jump_to) {
++                label = *block->second.jump_to;
++                continue;
++            }
++            // A case that ends with END in its own scope: nothing after it runs.
++            if (block_code.size() >= case_returns.size() &&
++                block_code.compare(block_code.size() - case_returns.size(), case_returns.size(),
++                                   case_returns) == 0) {
++                returns = true;
++                break;
++            }
++            const auto next = labels.upper_bound(label);
++            if (next == labels.end()) {
++                break;
++            }
++            label = *next;
++        }
++        std::string result = fmt::format("{}// jumps resolved, blocks in order: {}\n",
++                                         body_indent, order);
++        result += code;
++        if (!returns) {
++            result += body_indent + "return false;\n";
++        }
++        return result;
++    }
++
+     void Generate() {
+         if (sanitize_mul) {
+             shader.AddLine("vec4 sanitize_mul(vec4 lhs, vec4 rhs) {{");
+@@ -991,15 +1124,23 @@
+                 }
+             } else {
+                 labels.insert(subroutine.begin);
++                const std::size_t dispatcher_begin = shader.Size();
+                 shader.AddLine("uint jmp_to = {}u;", subroutine.begin);
+                 shader.AddLine("while (true) {{");
+                 ++shader.scope;
+ 
+                 shader.AddLine("switch (jmp_to) {{");
+ 
++                // With straight_jumps: each case's code and where it goes when it is done
++                bool straight = straight_jumps;
++                std::map<u32, StraightBlock> blocks;
++                blocks_written.clear();
++
+                 for (auto label : labels) {
+                     shader.AddLine("case {}u: {{", label);
+                     ++shader.scope;
++                    const std::size_t case_begin = shader.Size();
++                    jumps_written.clear();
+ 
+                     auto next_it = labels.lower_bound(label + 1);
+                     u32 next_label = next_it == labels.end() ? subroutine.end : *next_it;
+@@ -1009,6 +1150,10 @@
+                         // This happens only when there is a label inside a IF/LOOP block
+                         shader.AddLine("{{ jmp_to = {}u; break; }}", compile_end);
+                         labels.emplace(compile_end);
++                        straight = false;
++                    }
++                    if (straight) {
++                        straight = RecordStraightBlock(label, case_begin, blocks);
+                     }
+ 
+                     --shader.scope;
+@@ -1022,6 +1167,20 @@
+                 shader.AddLine("}}");
+ 
+                 shader.AddLine("return false;");
++
++                // No label inside an IF or LOOP block written in a case
++                for (const auto& [block_begin, block_end] : blocks_written) {
++                    const auto inside = labels.lower_bound(block_begin);
++                    if (inside != labels.end() && *inside < block_end) {
++                        straight = false;
++                    }
++                }
++                if (straight) {
++                    if (auto code = StraightCode(subroutine.begin, labels, blocks)) {
++                        shader.Truncate(dispatcher_begin);
++                        shader.AddRaw(*code);
++                    }
++                }
+             }
+ 
+             --shader.scope;
+@@ -1041,6 +1200,11 @@
+     const bool sanitize_mul;
+     const KnownBools known_bools;
+     const bool inline_branches;
++    const bool straight_jumps;
++    /// Jumps written since the current case of a jmp_to dispatcher began
++    std::vector<JumpWritten> jumps_written;
++    /// Code ranges of the IF and LOOP blocks written since the current dispatcher began
++    std::vector<std::pair<u32, u32>> blocks_written;
+     unsigned inline_depth{};
+     std::set<const Subroutine*> inlined;
+     std::set<const Subroutine*> referenced;
+@@ -1052,14 +1216,15 @@
+ std::string DecompileProgram(const ProgramCode& program_code, const SwizzleData& swizzle_data,
+                              u32 main_offset, const RegGetter& inputreg_getter,
+                              const RegGetter& outputreg_getter, bool sanitize_mul,
+-                             Pica::ShaderSetup::BoolSpecialization known_bools, bool inline_branches) {
++                             Pica::ShaderSetup::BoolSpecialization known_bools, bool inline_branches,
++                             bool straight_jumps) {
+ 
+     try {
+         auto subroutines =
+             ControlFlowAnalyzer(program_code, main_offset, known_bools).MoveSubroutines();
+         GLSLGenerator generator(subroutines, program_code, swizzle_data, main_offset,
+                                 inputreg_getter, outputreg_getter, sanitize_mul, known_bools,
+-                                inline_branches);
++                                inline_branches, straight_jumps);
+         return generator.MoveShaderCode();
+     } catch (const DecompileFail& exception) {
+         LOG_INFO(HW_GPU, "Shader decompilation failed: {}", exception.what());
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/shader/generator/glsl_shader_decompiler.h b/src/video_core/shader/generator/glsl_shader_decompiler.h
+--- a/src/video_core/shader/generator/glsl_shader_decompiler.h	2026-12-03 13:12:08.000000000 +0000
++++ b/src/video_core/shader/generator/glsl_shader_decompiler.h	2026-12-09 01:23:32.164263344 +0000
+@@ -16,11 +16,15 @@
+  * Translates a PICA shader program to GLSL.
+  * @param known_bools bool uniforms that hold the given values whenever the result is used. Flow
+  * control that tests them is resolved during translation, leaving only the code that runs.
++ * @param straight_jumps a subroutine with jumps whose every jump is known during translation
++ * (always taken, or never taken: tests specialized bools) and that runs no code twice is written
++ * as the code that runs, in the order it runs, instead of a loop around a switch on the next
++ * jump target. Any other subroutine is written as without it.
+  */
+ std::string DecompileProgram(const Pica::ProgramCode& program_code,
+                              const Pica::SwizzleData& swizzle_data, u32 main_offset,
+                              const RegGetter& inputreg_getter, const RegGetter& outputreg_getter,
+                              bool sanitize_mul, Pica::ShaderSetup::BoolSpecialization known_bools,
+-                             bool inline_branches);
++                             bool inline_branches, bool straight_jumps = false);
+ 
+ } // namespace Pica::Shader::Generator::GLSL
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/shader/generator/glsl_shader_gen.cpp b/src/video_core/shader/generator/glsl_shader_gen.cpp
+--- a/src/video_core/shader/generator/glsl_shader_gen.cpp	2026-12-03 13:12:08.000000000 +0000
++++ b/src/video_core/shader/generator/glsl_shader_gen.cpp	2026-12-09 01:23:32.164477303 +0000
+@@ -2,6 +2,7 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <algorithm>
+ #include <string_view>
+ #include <fmt/format.h>
+ 
+@@ -212,6 +213,49 @@
+     return "";
+ }
+ 
++/// PEEL_GL_VS_DIRECT_UNIFORMS: every "uniforms.f[N]" (a float uniform read at a fixed index N)
++/// in the source becomes "peel_vs_f[N]", an ordinary uniform array that holds the same values as
++/// uniforms.f (the caller uploads them). A driver can put what a shader reads of ordinary
++/// uniforms at fixed places into fast uniform registers ahead of the draw, where a uniform block
++/// is read from memory by every vertex (Mali/Panfrost). Reads relative to an address register
++/// (get_offset_register) stay with the block. Returns the size of the array the source needs:
++/// the highest index read plus one (0: none read).
++static std::size_t DirectFloatUniforms(std::string& source) {
++    static constexpr std::string_view from = "uniforms.f[";
++    static constexpr std::string_view to = "peel_vs_f[";
++    std::string out;
++    out.reserve(source.size());
++    std::size_t size = 0;
++    std::size_t pos = 0;
++    while (true) {
++        const std::size_t at = source.find(from, pos);
++        if (at == std::string::npos) {
++            out.append(source, pos, std::string::npos);
++            break;
++        }
++        out.append(source, pos, at - pos);
++        const std::size_t first = at + from.size();
++        std::size_t end = first;
++        std::size_t index = 0;
++        while (end < source.size() && end - first < 3 && source[end] >= '0' && source[end] <= '9') {
++            index = index * 10 + static_cast<std::size_t>(source[end] - '0');
++            ++end;
++        }
++        if (end != first && end < source.size() && source[end] == ']' && index < 97) {
++            out += to;
++            out.append(source, first, end - first);
++            size = std::max(size, index + 1);
++            pos = end;
++        } else {
++            // (Not a fixed index: kept as it is)
++            out += from;
++            pos = first;
++        }
++    }
++    source = std::move(out);
++    return size;
++}
++
+ std::string GenerateVertexShader(const ShaderSetup& setup, const PicaVSConfig& config,
+                                  const ExtraVSConfig& extra) {
+     const bool separable_shader = extra.separable_shader;
+@@ -244,7 +288,7 @@
+         DecompileProgram(setup.GetProgramCode(), setup.GetSwizzleData(), config.state.main_offset,
+                          get_input_reg, get_output_reg, extra.sanitize_mul,
+                          {config.state.bool_uniform_mask, config.state.bool_uniform_values},
+-                         extra.inline_branches);
++                         extra.inline_branches, extra.straight_jumps);
+ 
+     if (program_source.empty()) {
+         return "";
+@@ -356,6 +400,12 @@
+     }
+     out += "\n    exec_shader();\n    EmitVtx();\n}\n\n";
+ 
++    if (extra.direct_uniforms) {
++        const std::size_t size = DirectFloatUniforms(program_source);
++        if (size != 0) {
++            out += fmt::format("uniform vec4 peel_vs_f[{}];\n\n", size);
++        }
++    }
+     out += program_source;
+ 
+     return out;
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/shader/generator/shader_gen.h b/src/video_core/shader/generator/shader_gen.h
+--- a/src/video_core/shader/generator/shader_gen.h	2026-12-03 13:12:08.000000000 +0000
++++ b/src/video_core/shader/generator/shader_gen.h	2026-12-09 01:23:32.164362940 +0000
+@@ -169,6 +169,12 @@
+     u8 separable_shader;
+ 
+     bool inline_branches{};
++    /// See GLSL::DecompileProgram
++    bool straight_jumps{};
++
++    /// PEEL_GL_VS_DIRECT_UNIFORMS: float uniforms read at a fixed index come from an ordinary
++    /// uniform array (peel_vs_f) instead of the vs_pica_data block; see GenerateVertexShader
++    bool direct_uniforms{};
+ 
+     // Load operations to apply to the input vertex data
+     std::array<AttribLoadFlags, 16> load_flags;

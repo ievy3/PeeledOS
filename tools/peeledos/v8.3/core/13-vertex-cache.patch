@@ -1,0 +1,835 @@
+--- a/src/core/memory.h
++++ b/src/core/memory.h
+@@ -846,6 +846,31 @@
+     /// with the command, for a volatile page, or the memory itself. Valid until
+     /// DropGpuSnapshot.
+     const u8* GpuRead(PAddr addr, u32 size);
++    /// PEEL_GL_VERTEX_CACHE: a stamp of the pages a stretch lies on, for a copy of what the
++    /// decoder read there that is kept from draw to draw. Every page of main and video memory
++    /// has a number that counts up by one whenever the page is armed or disarmed (so it is
++    /// odd while the page is armed: the game cannot write it without being seen) and by two
++    /// whenever the memory under it may change all the same (a write beside what the decoder
++    /// reads of an armed page, a write-back of the decoder's own, a late write). Decoder
++    /// thread. False if a page of the stretch is not kept track of, not armed, or comes with a
++    /// copy for the command the decoder is on. A copy made between two equal stamps holds for
++    /// as long as the stamp stays the same.
++    bool VertexCacheStamp(PAddr addr, u32 size, u64& stamp) const;
++    /// The memory under the stretch may change (any thread, before it does). `cause`: see
++    /// VertexCacheEvents.
++    void VertexCacheTouch(PAddr addr, u32 size, int cause);
++    /// Decoder thread: the pages of the stretch hold data kept by the cache (for the counts)
++    void VertexCacheNoteUsed(PAddr addr, u32 size);
++    /// Stamp changes since this was last asked, by cause: 0 armed, 1 disarmed, 2 write beside
++    /// what the decoder reads (armed page), 3 write-back of a surface, 4 the rasterizer told
++    /// of a change (InvalidateRegion), 5 late write; for all pages and for pages that hold
++    /// cached data
++    struct VertexCacheEvents {
++        std::array<u64, 6> all{};
++        std::array<u64, 6> used{};
++        u64 vblank{}; ///< the emulation's VBlank count (read across threads: for logs only)
++    };
++    VertexCacheEvents TakeVertexCacheEvents();
+     /// Volatile pages now, and bytes copied for them since this was last asked
+     std::pair<u32, u64> TakeSnapshotFigures();
+     /// Pages copied for commands that are done, and how many of those copies the decoder
+--- a/src/core/memory.cpp
++++ b/src/core/memory.cpp
+@@ -597,6 +597,69 @@
+     /// For each page 1 if it is one of them, 2 once the decoder has said it read it without
+     /// a copy (set here, looked at by the decoder), and how many there are
+     std::unique_ptr<std::atomic<u8>[]> volatile_flag;
++    /// PEEL_GL_VERTEX_CACHE: see MemorySystem::VertexCacheStamp
++    std::unique_ptr<std::atomic<u32>[]> vc_gen;
++    std::unique_ptr<std::atomic<u8>[]> vc_used;
++    std::atomic<u64> vc_epoch{0};
++    std::array<std::atomic<u64>, 6> vc_all{};
++    std::array<std::atomic<u64>, 6> vc_on_used{};
++    void VcBump(PAddr addr, u32 size, u32 by, int cause) {
++        if (!vc_gen || size == 0) {
++            return;
++        }
++        const u64 last = u64{addr} + size - 1;
++        for (u64 at = addr & ~CITRA_PAGE_MASK; at <= last; at += CITRA_PAGE_SIZE) {
++            const auto page = CellPage(static_cast<PAddr>(at));
++            if (!page) {
++                continue;
++            }
++            vc_gen[*page].fetch_add(by, std::memory_order_seq_cst);
++            vc_all[cause].fetch_add(1, std::memory_order_relaxed);
++            if (vc_used[*page].load(std::memory_order_relaxed) != 0) {
++                vc_on_used[cause].fetch_add(1, std::memory_order_relaxed);
++            }
++        }
++        // (What changes the memory comes after this, and must not be seen before it)
++        std::atomic_thread_fence(std::memory_order_seq_cst);
++    }
++    /// PEEL_GL_VERTEX_CACHE: pages with a write that goes ahead without waiting for the decoder
++    /// (beside what it reads of an armed page, or late). The decoder notes the cells it reads
++    /// (reference_cells) in place and in no order with this thread, so a write that this
++    /// thread finds beside them may go to what a draw is reading for the first time, while it
++    /// reads it: a copy made after the bump before the write would be kept, half old and half
++    /// new, under a stamp that nothing moves on again while the page stays armed (and it stays
++    /// armed for good when the list of volatile pages is full). So a page is open from before
++    /// such a write (set before the bump) until a point after it on this thread (VcCloseWrites,
++    /// at the next hand-over or VBlank), where the stamp moves on once more; an open page has
++    /// no stamp. Emulation thread, but for the flags the decoder looks at.
++    std::unique_ptr<std::atomic<u8>[]> vc_open;
++    std::vector<u32> vc_open_pages;
++    void VcOpenWrite(PAddr addr, u32 size, int cause) {
++        if (!vc_gen || size == 0) {
++            return;
++        }
++        const u64 last = u64{addr} + size - 1;
++        for (u64 at = addr & ~CITRA_PAGE_MASK; at <= last; at += CITRA_PAGE_SIZE) {
++            const auto page = CellPage(static_cast<PAddr>(at));
++            if (page && vc_open[*page].load(std::memory_order_relaxed) == 0) {
++                // (Seen by whoever sees the bump below)
++                vc_open[*page].store(1, std::memory_order_relaxed);
++                vc_open_pages.push_back(static_cast<u32>(*page));
++            }
++        }
++        VcBump(addr, size, 2, cause);
++    }
++    /// The writes of the open pages are done: the stamps move on, then the pages are shut
++    void VcCloseWrites() {
++        if (vc_open_pages.empty()) {
++            return;
++        }
++        for (const u32 page : vc_open_pages) {
++            vc_gen[page].fetch_add(2, std::memory_order_seq_cst);
++            vc_open[page].store(0, std::memory_order_release);
++        }
++        vc_open_pages.clear();
++    }
+     std::atomic<u32> volatile_count{0};
+     /// Decoder to emulation thread, under reference_mutex: volatile pages it read for a list
+     /// that came without a copy of them
+@@ -1317,6 +1380,7 @@
+             const VideoCore::GPU::WaitReason kind =
+                 AccessKind(overlap_start, physical_start, overlap_size, mode);
+             if (kind == VideoCore::GPU::WaitReason::WriteBesideReference) {
++                VcOpenWrite(physical_start, overlap_size, 2);
+                 // On a page the decoder reads from, but not what it reads of it: nothing the
+                 // decoder or the rasterizer has to know of. While the decoder has work the
+                 // page stays as it is, for what it does read of it; otherwise the page is
+@@ -1344,6 +1408,9 @@
+                 const u32 beside =
+                     WriteIsBesideGpuWritten(overlap_start, physical_start, overlap_size);
+                 if (beside != 0) {
++                    if (beside == 2) {
++                        VcOpenWrite(physical_start, overlap_size, 2);
++                    }
+                     // On a page queued commands write, but not what they write of it, nor
+                     // what a surface covers or the decoder reads: the write goes to memory
+                     // now, and the page stays shut for what is written of it
+@@ -1402,6 +1469,7 @@
+         ar& boost::serialization::make_binary_object(
+             n3ds_extra_ram.get(), save_n3ds_ram ? Memory::N3DS_EXTRA_RAM_SIZE : 0);
+         ar& boost::serialization::make_binary_object(dsp_ram.get(), Memory::DSP_RAM_SIZE);
++        vc_epoch.fetch_add(1, std::memory_order_acq_rel);
+         ar & cache_marker;
+         ar & page_table_list;
+         // dsp is set from Core::System at startup
+@@ -1459,6 +1527,11 @@
+     snapshot_slot.resize(surface_cells.size());
+     snapshot_last_read = std::make_unique<std::atomic<u32>[]>(surface_cells.size());
+     volatile_flag = std::make_unique<std::atomic<u8>[]>(surface_cells.size());
++    if (const char* v = std::getenv("PEEL_GL_VERTEX_CACHE"); v != nullptr && v[0] != '0') {
++        vc_gen = std::make_unique<std::atomic<u32>[]>(surface_cells.size());
++        vc_used = std::make_unique<std::atomic<u8>[]>(surface_cells.size());
++        vc_open = std::make_unique<std::atomic<u8>[]>(surface_cells.size());
++    }
+     // The page tables made from here on get their views of it
+     if (WantsHostMmu()) {
+         host_backing = backing.get();
+@@ -2152,6 +2225,9 @@
+     });
+ 
+     for (unsigned i = 0; i < num_pages; ++i, paddr += CITRA_PAGE_SIZE) {
++        if (mark == 2) {
++            impl->VcBump(paddr, 1, 1, set ? 0 : 1);
++        }
+         for (VAddr vaddr : PhysicalToVirtualAddressForRasterizer(paddr)) {
+             (mark == 0   ? impl->cache_marker
+              : mark == 1 ? impl->watch_marker
+@@ -2333,6 +2409,8 @@
+                                     std::vector<u32>& snapshot_pages,
+                                     std::vector<u8>& snapshot_bytes) {
+     const Common::FrameTrace::Scope frame_trace{Common::FrameTrace::Cat::HandOver};
++    // (PEEL_GL_VERTEX_CACHE: writes that did not wait for the decoder are done by now)
++    impl->VcCloseWrites();
+     if (impl->has_unheld.load(std::memory_order_relaxed)) [[unlikely]] {
+         // Pages the decoder read without a copy: what the draws of their list told was not
+         // all that was read of them. Copied for every list for a while.
+@@ -2639,6 +2717,7 @@
+         impl->note_written_anew.store(true, std::memory_order_relaxed);
+     }
+     if (!impl->has_late_writes.load(std::memory_order_relaxed)) {
++        impl->VcCloseWrites();
+         return;
+     }
+     std::vector<std::pair<PAddr, std::vector<u8>>> writes;
+@@ -2654,6 +2733,7 @@
+             if (addr >= range.addr && u64{addr} + bytes.size() <= u64{range.addr} + range.size &&
+                 impl->late_vblank - range.last_vblank <= Impl::LATE_RANGE_VBLANKS + 1) {
+                 if (u8* const target = GetPhysicalPointer(addr)) {
++                    impl->VcOpenWrite(addr, static_cast<u32>(bytes.size()), 5);
+                     std::memcpy(target, bytes.data(), bytes.size());
+                 }
+                 range.last_vblank = impl->late_vblank;
+@@ -2661,6 +2741,8 @@
+             }
+         }
+     }
++    // (PEEL_GL_VERTEX_CACHE: these and the writes before them are done)
++    impl->VcCloseWrites();
+ }
+ 
+ void MemorySystem::DisarmAll() {
+@@ -2783,6 +2865,53 @@
+     impl->stitched.clear();
+ }
+ 
++bool MemorySystem::VertexCacheStamp(PAddr addr, u32 size, u64& stamp) const {
++    if (size == 0 || !impl->vc_gen || !impl->track_references.load(std::memory_order_relaxed)) {
++        return false;
++    }
++    const auto first = Impl::CellPage(addr);
++    const auto last = Impl::CellPage(addr + size - 1);
++    if (!first || !last || *last < *first || *last - *first > 64) {
++        return false;
++    }
++    u64 sum = impl->vc_epoch.load(std::memory_order_acquire) << 40;
++    for (std::size_t page = *first; page <= *last; page++) {
++        const u32 gen = impl->vc_gen[page].load(std::memory_order_acquire);
++        if ((gen & 1) == 0 || impl->vc_open[page].load(std::memory_order_acquire) != 0 ||
++            (impl->snapshot_pages != nullptr && impl->snapshot_slot[page] != 0)) {
++            return false;
++        }
++        sum += gen;
++    }
++    stamp = sum;
++    return true;
++}
++
++void MemorySystem::VertexCacheTouch(PAddr addr, u32 size, int cause) {
++    impl->VcBump(addr, size, 2, cause);
++}
++
++void MemorySystem::VertexCacheNoteUsed(PAddr addr, u32 size) {
++    const auto first = Impl::CellPage(addr);
++    const auto last = Impl::CellPage(addr + size - 1);
++    if (!first || !last || *last < *first || !impl->vc_used) {
++        return;
++    }
++    for (std::size_t page = *first; page <= *last; page++) {
++        impl->vc_used[page].store(1, std::memory_order_relaxed);
++    }
++}
++
++MemorySystem::VertexCacheEvents MemorySystem::TakeVertexCacheEvents() {
++    VertexCacheEvents events;
++    events.vblank = impl->late_vblank;
++    for (std::size_t i = 0; i < events.all.size(); i++) {
++        events.all[i] = impl->vc_all[i].exchange(0, std::memory_order_relaxed);
++        events.used[i] = impl->vc_on_used[i].exchange(0, std::memory_order_relaxed);
++    }
++    return events;
++}
++
+ const u8* MemorySystem::GpuRead(PAddr addr, u32 size) {
+     const u8* const direct = GetPhysicalPointer(addr);
+     // A page the game keeps writing, read for a list that came without a copy of it: the
+--- a/src/video_core/renderer_opengl/gl_rasterizer.h
++++ b/src/video_core/renderer_opengl/gl_rasterizer.h
+@@ -204,6 +204,27 @@
+         u64 win_copy_bytes = 0, win_copy_ns = 0, win_hit_bytes = 0, win_cost_ns = 0;
+     };
+     std::array<VertexCopyEntry, 64> vertex_copy{};
++    /// PEEL_GL_VERTEX_CACHE=1/2: vertex data kept from draw to draw in a buffer of its own,
++    /// by address and size, for as long as the stamp of its pages stays the same (see
++    /// Memory::MemorySystem::VertexCacheStamp). Space is handed out from the start of the
++    /// buffer and never written twice; once it is used up, everything is dropped and a new
++    /// buffer takes its place. The full one is kept until the frame is done (TickFrame):
++    /// earlier loaders of the draw at hand point into it. One at a time: a second renewal in
++    /// the same frame waits for that, the stream buffer meanwhile.
++    struct VertexCacheEntry {
++        GLintptr offset = 0;
++        u64 stamp = 0;
++        u32 last_frame = 0;
++    };
++    OGLBuffer vcache_buffer;
++    OGLBuffer vcache_retired;
++    u8* vcache_ptr = nullptr;
++    GLsizeiptr vcache_size = 0;
++    GLintptr vcache_pos = 0;
++    bool vcache_failed = false;
++    std::unordered_map<u64, VertexCacheEntry> vcache_map;
++    /// A new buffer (the first, or one in place of a full one); false if there is none
++    bool VertexCacheRenew();
+     std::size_t vertex_copy_bytes = 0;
+     VertexCopyStats vertex_copy_stats;
+     void DropVertexCopies();
+--- a/src/video_core/renderer_opengl/gl_rasterizer.cpp
++++ b/src/video_core/renderer_opengl/gl_rasterizer.cpp
+@@ -2,8 +2,11 @@
+ // Licensed under GPLv3 or any later version
+ // Refer to the LICENSE.txt file included.
+ 
++#include <cstdio>
+ #include <cstdlib>
+ #include <string_view>
++#include <unordered_map>
++#include "common/hash.h"
+ #include <cstring>
+ #include <dlfcn.h>
+ #include <limits>
+@@ -85,6 +88,191 @@
+ constexpr u64 VERTEX_COPY_WINDOW = 512;                   ///< lookups per review
+ constexpr u64 VERTEX_COPY_PAUSE = 4096;                   ///< lookups skipped after a poor window
+ 
++/// PEEL_GL_VERTEX_CACHE (default off): m = measure only (nothing changes but the time taken),
++/// 1 = vertex data kept in a buffer of its own from draw to draw (RasterizerOpenGL::
++/// SetupVertexArray), 2 = as 1, and every use of kept data is compared with the memory
++int VertexCacheMode() {
++    static const int mode = [] {
++        const char* v = std::getenv("PEEL_GL_VERTEX_CACHE");
++        if (v == nullptr) {
++            return 0;
++        }
++        return v[0] == 'm' ? 3 : v[0] == '1' ? 1 : v[0] == '2' ? 2 : 0;
++    }();
++    return mode;
++}
++
++/// PEEL_GL_VERTEX_CACHE=m: what a cache of vertex (kind 0) and index (kind 1) data keyed by
++/// address and size, kept valid by the page stamps (Memory::MemorySystem::VertexCacheStamp),
++/// would find. Renderer thread only. One line a VBlank to PEEL_GL_VERTEX_CACHE_LOG.
++struct VcKindStats {
++    u64 n{}, b{}, new_n{}, new_b{}, hit_n{}, hit_b{}, err_n{}, err_b{}, lost_n{}, lost_b{};
++    u64 lost_now_b{}, lost_fill_b{}, lost_stamp_b{}, chg_n{}, chg_b{}, untr_b{}, uniq_b{};
++    u64 hit_samevb_b{}, copy_ns{};
++};
++struct VcMeasureEntry {
++    u64 hash{};
++    u64 stamp{};
++    u32 last_vblank{~0u};
++    bool tracked{};
++};
++struct VcMeasure {
++    std::array<std::unordered_map<u64, VcMeasureEntry>, 2> map;
++    std::array<VcKindStats, 2> s;
++    u64 draws{}, vpath_ns{}, errors_total{};
++    u32 vblank{};
++    std::FILE* log{};
++    bool header{};
++};
++VcMeasure g_vcm;
++
++/// PEEL_GL_VERTEX_CACHE=1/2: what the cache did (renderer thread), a line a VBlank to
++/// PEEL_GL_VERTEX_CACHE_LOG
++struct VcRunStats {
++    u64 draws{}, hit_n{}, hit_b{}, fill_n{}, fill_b{}, fill_torn{}, ring_n{}, ring_b{};
++    u64 verified{}, mism_n{}, mism_b{}, resets{}, vpath_ns{};
++};
++struct VcRun {
++    VcRunStats s;
++    u64 total_mism{}, total_verified{}, total_resets{};
++    u32 frame{};
++    std::FILE* log{};
++    bool header{};
++};
++VcRun g_vcr;
++constexpr u32 VCACHE_MAX_BYTES = 256 * 1024; ///< bigger stretches go to the stream buffer
++constexpr u32 VCACHE_FORGET_FRAMES = 300;     ///< entries not used for this long are dropped
++
++void VcMeasureUse(Memory::MemorySystem& memory, int kind, PAddr addr, u32 size, const u8* src,
++                  bool ok1, u64 s1) {
++    auto& m = g_vcm;
++    auto& st = m.s[kind];
++    const u64 hash = Common::ComputeHash64(src, size);
++    std::atomic_thread_fence(std::memory_order_acquire);
++    u64 s2 = 0;
++    const bool ok2 = memory.VertexCacheStamp(addr, size, s2);
++    const bool tracked = ok1 && ok2 && s1 == s2;
++    st.n++;
++    st.b += size;
++    if (!tracked) {
++        st.untr_b += size;
++    }
++    auto [it, fresh] = m.map[kind].try_emplace(u64{addr} << 32 | size);
++    VcMeasureEntry& e = it->second;
++    if (e.last_vblank != m.vblank) {
++        st.uniq_b += size;
++    }
++    bool keep = false;
++    if (fresh) {
++        st.new_n++;
++        st.new_b += size;
++    } else {
++        const bool same = e.hash == hash;
++        const bool clean = e.tracked && tracked && e.stamp == s1;
++        if (clean && same) {
++            st.hit_n++;
++            st.hit_b += size;
++            keep = true;
++            if (e.last_vblank == m.vblank) {
++                st.hit_samevb_b += size;
++            }
++        } else if (clean) {
++            st.err_n++;
++            st.err_b += size;
++            if (++m.errors_total <= 30) {
++                LOG_ERROR(Render_OpenGL,
++                          "VERTEX_CACHE measure: kind {} {:08X}+{} changed under an unchanged "
++                          "stamp (VBlank {})",
++                          kind, addr, size, m.vblank);
++            }
++        } else if (same) {
++            st.lost_n++;
++            st.lost_b += size;
++            if (!tracked) {
++                st.lost_now_b += size;
++            } else if (!e.tracked) {
++                st.lost_fill_b += size;
++            } else {
++                st.lost_stamp_b += size;
++            }
++        } else {
++            st.chg_n++;
++            st.chg_b += size;
++        }
++    }
++    if (tracked && !keep) {
++        memory.VertexCacheNoteUsed(addr, size);
++    }
++    e.hash = hash;
++    e.stamp = s1;
++    e.tracked = tracked;
++    e.last_vblank = m.vblank;
++}
++
++void VcMeasureFrame(Memory::MemorySystem& memory) {
++    auto& m = g_vcm;
++    const auto events = memory.TakeVertexCacheEvents();
++    if (m.log == nullptr) {
++        const char* path = std::getenv("PEEL_GL_VERTEX_CACHE_LOG");
++        m.log = std::fopen(path != nullptr ? path : "vcache.csv", "w");
++    }
++    // Entries used within the last 60 VBlanks (what a cache would have to hold)
++    std::array<u64, 2> live_n{}, live_b{};
++    for (int k = 0; k < 2; k++) {
++        for (const auto& [key, e] : m.map[k]) {
++            if (m.vblank - e.last_vblank < 60) {
++                live_n[k]++;
++                live_b[k] += key & 0xFFFFFFFF;
++            }
++        }
++        if (m.vblank % 60 == 0) {
++            std::erase_if(m.map[k], [&](const auto& kv) { return m.vblank - kv.second.last_vblank > 600; });
++        }
++    }
++    if (m.log != nullptr) {
++        if (!m.header) {
++            m.header = true;
++            std::fprintf(m.log, "vb,emu_vb,draws,vpath_ns");
++            for (const char* k : {"v", "i"}) {
++                std::fprintf(m.log,
++                             ",%s_n,%s_b,%s_new_n,%s_new_b,%s_hit_n,%s_hit_b,%s_err_n,%s_err_b,"
++                             "%s_lost_n,%s_lost_b,%s_lost_now_b,%s_lost_fill_b,%s_lost_stamp_b,"
++                             "%s_chg_n,%s_chg_b,%s_untr_b,%s_uniq_b,%s_hit_samevb_b,%s_copy_ns,"
++                             "%s_live_n,%s_live_b",
++                             k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k, k);
++            }
++            for (const char* w : {"all", "used"}) {
++                for (const char* c : {"arm", "disarm", "beside", "writeback", "invalidate", "late"}) {
++                    std::fprintf(m.log, ",ev_%s_%s", w, c);
++                }
++            }
++            std::fprintf(m.log, "\n");
++        }
++        std::fprintf(m.log, "%u,%llu,%llu,%llu", m.vblank, (unsigned long long)events.vblank,
++                     (unsigned long long)m.draws,
++                     (unsigned long long)m.vpath_ns);
++        for (int k = 0; k < 2; k++) {
++            const auto& s = m.s[k];
++            for (const u64 v : {s.n, s.b, s.new_n, s.new_b, s.hit_n, s.hit_b, s.err_n, s.err_b,
++                                s.lost_n, s.lost_b, s.lost_now_b, s.lost_fill_b, s.lost_stamp_b,
++                                s.chg_n, s.chg_b, s.untr_b, s.uniq_b, s.hit_samevb_b, s.copy_ns,
++                                live_n[k], live_b[k]}) {
++                std::fprintf(m.log, ",%llu", (unsigned long long)v);
++            }
++        }
++        for (const auto* arr : {&events.all, &events.used}) {
++            for (const u64 v : *arr) {
++                std::fprintf(m.log, ",%llu", (unsigned long long)v);
++            }
++        }
++        std::fprintf(m.log, "\n");
++        std::fflush(m.log);
++    }
++    m.s = {};
++    m.draws = m.vpath_ns = 0;
++    m.vblank++;
++}
++
+ /// PEEL_GL_CHECK_INDEX=1 (default off): see RasterizerOpenGL::CheckIndexRead
+ bool IndexCheckOn() {
+     static const bool on = [] {
+@@ -315,6 +503,11 @@
+     host_depth_and_scissor = SetUpHostDepth(driver);
+     ShaderProgramManager::UseHostDepthAndScissor(host_depth_and_scissor);
+ 
++    if (VertexCacheMode() != 0) {
++        res_cache.SetGuestWriteCallback(
++            [this](PAddr addr, u32 size) { this->memory.VertexCacheTouch(addr, size, 3); });
++    }
++
+     // Clipping plane 0 is always enabled for PICA fixed clip plane z <= 0
+     state.clip_distance[0] = true;
+ 
+@@ -412,6 +605,53 @@
+         return result;                                                                             \
+     }
+ 
++bool RasterizerOpenGL::VertexCacheRenew() {
++    if (vcache_failed) {
++        return false;
++    }
++    if (vcache_buffer.handle != 0) {
++        // Not deleted here: this may be the middle of a draw whose earlier loaders were
++        // pointed into it (deleted, it would be taken off the vertex array they are on)
++        if (vcache_retired.handle != 0) {
++            return false;
++        }
++        vcache_retired = std::move(vcache_buffer);
++    }
++    vcache_map.clear();
++    vcache_pos = 0;
++    vcache_ptr = nullptr;
++    if (!(GLAD_GL_ARB_buffer_storage || (GLAD_GL_EXT_buffer_storage && glBufferStorageEXT))) {
++        LOG_WARNING(Render_OpenGL, "VERTEX_CACHE: no buffer storage, not used");
++        vcache_failed = true;
++        return false;
++    }
++    if (vcache_size == 0) {
++        const char* mb = std::getenv("PEEL_GL_VERTEX_CACHE_MB");
++        const int n = mb != nullptr ? std::atoi(mb) : 8;
++        vcache_size = static_cast<GLsizeiptr>(std::clamp(n, 1, 64)) * 1024 * 1024;
++    }
++    vcache_buffer.Create();
++    glBindBuffer(GL_ARRAY_BUFFER, vcache_buffer.handle);
++    const GLbitfield flags = GL_MAP_WRITE_BIT | GL_MAP_PERSISTENT_BIT | GL_MAP_COHERENT_BIT |
++                             (VertexCacheMode() == 2 ? GL_MAP_READ_BIT : 0);
++    // (A little room past the end, for drivers that read a little past what they are given)
++    const GLsizeiptr allocate = vcache_size + 64 * 1024;
++    if (GLAD_GL_ARB_buffer_storage && glBufferStorage) {
++        glBufferStorage(GL_ARRAY_BUFFER, allocate, nullptr, flags);
++    } else {
++        glBufferStorageEXT(GL_ARRAY_BUFFER, allocate, nullptr, flags);
++    }
++    vcache_ptr = static_cast<u8*>(glMapBufferRange(GL_ARRAY_BUFFER, 0, allocate, flags));
++    glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer.GetHandle());
++    if (vcache_ptr == nullptr) {
++        LOG_WARNING(Render_OpenGL, "VERTEX_CACHE: buffer not mapped, not used");
++        vcache_buffer.Release();
++        vcache_failed = true;
++        return false;
++    }
++    return true;
++}
++
+ void RasterizerOpenGL::DropVertexCopies() {
+     for (auto& entry : vertex_copy) {
+         entry.epoch = ~u64{0};
+@@ -422,6 +662,64 @@
+ 
+ void RasterizerOpenGL::TickFrame() {
+     res_cache.TickFrame();
++    if (VertexCacheMode() == 3) {
++        VcMeasureFrame(memory);
++    } else if (VertexCacheMode() != 0) {
++        auto& r = g_vcr;
++        // A full buffer that was given up during the frame: no draw is set up with it now
++        vcache_retired.Release();
++        const auto events = memory.TakeVertexCacheEvents();
++        if (r.frame % 60 == 0) {
++            std::erase_if(vcache_map, [&](const auto& kv) {
++                return r.frame - kv.second.last_frame > VCACHE_FORGET_FRAMES;
++            });
++        }
++        if (r.log == nullptr) {
++            const char* path = std::getenv("PEEL_GL_VERTEX_CACHE_LOG");
++            r.log = std::fopen(path != nullptr ? path : "vcache.csv", "w");
++        }
++        if (r.log != nullptr) {
++            if (!r.header) {
++                r.header = true;
++                std::fprintf(r.log, "vb,emu_vb,draws,hit_n,hit_b,fill_n,fill_b,fill_torn,ring_n,"
++                                    "ring_b,verified,mism_n,mism_b,resets,vpath_ns,map_n,pos");
++                for (const char* w : {"all", "used"}) {
++                    for (const char* c :
++                         {"arm", "disarm", "beside", "writeback", "invalidate", "late"}) {
++                        std::fprintf(r.log, ",ev_%s_%s", w, c);
++                    }
++                }
++                std::fprintf(r.log, "\n");
++            }
++            const auto& s = r.s;
++            std::fprintf(r.log, "%u,%llu", r.frame, (unsigned long long)events.vblank);
++            for (const u64 v : {s.draws, s.hit_n, s.hit_b, s.fill_n, s.fill_b, s.fill_torn,
++                                s.ring_n, s.ring_b, s.verified, s.mism_n, s.mism_b, s.resets,
++                                s.vpath_ns, static_cast<u64>(vcache_map.size()),
++                                static_cast<u64>(vcache_pos)}) {
++                std::fprintf(r.log, ",%llu", (unsigned long long)v);
++            }
++            for (const auto* arr : {&events.all, &events.used}) {
++                for (const u64 v : *arr) {
++                    std::fprintf(r.log, ",%llu", (unsigned long long)v);
++                }
++            }
++            std::fprintf(r.log, "\n");
++            std::fflush(r.log);
++        }
++        r.total_mism += r.s.mism_n;
++        r.total_verified += r.s.verified;
++        r.total_resets += r.s.resets;
++        if (r.frame % 300 == 299) {
++            LOG_INFO(Render_OpenGL,
++                     "VERTEX_CACHE: {} entries, {} KiB of {} KiB used; so far {} renewals, {} "
++                     "uses compared, {} mismatches",
++                     vcache_map.size(), vcache_pos / 1024, vcache_size / 1024, r.total_resets,
++                     r.total_verified, r.total_mism);
++        }
++        r.s = {};
++        r.frame++;
++    }
+     frame_number++;
+     if (VertexCopyFast() && frame_number % 300 == 0) {
+         auto& s = vertex_copy_stats;
+@@ -662,6 +960,15 @@
+                                         GLuint vs_input_index_min, GLuint vs_input_index_max) {
+     MICROPROFILE_SCOPE(OpenGL_VAO);
+     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
++    if (VertexCacheMode() == 3) {
++        g_vcm.draws++;
++    }
++    const int vc_mode = VertexCacheMode();
++    const bool vc_on = (vc_mode == 1 || vc_mode == 2) && !VertexCopyFast() &&
++                       (vcache_ptr != nullptr || (!vcache_failed && VertexCacheRenew()));
++    if (vc_on) {
++        g_vcr.s.draws++;
++    }
+     PAddr base_address = vertex_attributes.GetPhysicalBaseAddress();
+ 
+     state.draw.vertex_array = hw_vao.handle;
+@@ -798,6 +1105,98 @@
+             VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
+         }
+ 
++        // PEEL_GL_VERTEX_CACHE=1/2: the data from the cache's buffer, where it is kept
++        GLuint vc_buffer = 0;
++        if (vc_on && !copy_done) {
++            copy_done = true;
++            const u64 t0 = VertexCopyNow();
++            res_cache.FlushRegion(data_addr, data_size);
++            NoteVertexRead(data_addr, data_size);
++            u64 s1 = 0;
++            const bool trackable = data_size != 0 && data_size <= VCACHE_MAX_BYTES &&
++                                   memory.VertexCacheStamp(data_addr, data_size, s1);
++            const u8* const src = memory.GpuRead(data_addr, data_size);
++            auto& st = g_vcr.s;
++            u64 verify_ns = 0;
++            if (src == nullptr) [[unlikely]] {
++                std::memset(array_ptr, 0, data_size);
++            } else if (!trackable) {
++                RingCopy(array_ptr, src, data_size);
++                st.ring_n++;
++                st.ring_b += data_size;
++            } else {
++                const u64 key = u64{data_addr} << 32 | data_size;
++                const auto it = vcache_map.find(key);
++                bool use_ring = false;
++                if (it != vcache_map.end() && it->second.stamp == s1) {
++                    bool same = true;
++                    if (vc_mode == 2) {
++                        // Compared at every use: what the draw is given against the memory
++                        const u64 v0 = VertexCopyNow();
++                        same = std::memcmp(vcache_ptr + it->second.offset, src, data_size) == 0;
++                        verify_ns = VertexCopyNow() - v0;
++                        st.verified++;
++                        if (!same) {
++                            st.mism_n++;
++                            st.mism_b += data_size;
++                            if (g_vcr.total_mism + st.mism_n <= 30) {
++                                LOG_ERROR(Render_OpenGL,
++                                          "VERTEX_CACHE check: {:08X}+{} differs from memory "
++                                          "under an unchanged stamp (frame {})",
++                                          data_addr, data_size, g_vcr.frame);
++                            }
++                        }
++                    }
++                    if (same) {
++                        it->second.last_frame = g_vcr.frame;
++                        attribute_base = it->second.offset;
++                        vc_buffer = vcache_buffer.handle;
++                        st.hit_n++;
++                        st.hit_b += data_size;
++                    } else {
++                        vcache_map.erase(it);
++                        use_ring = true;
++                    }
++                } else {
++                    GLintptr at = static_cast<GLintptr>(Common::AlignUp<u64>(static_cast<u64>(vcache_pos), 16));
++                    if (at + static_cast<GLintptr>(data_size) > vcache_size) {
++                        st.resets++;
++                        at = VertexCacheRenew() ? 0 : -1;
++                    }
++                    if (at < 0) {
++                        use_ring = true;
++                    } else {
++                        std::memcpy(vcache_ptr + at, src, data_size);
++                        vcache_pos = at + data_size;
++                        std::atomic_thread_fence(std::memory_order_acquire);
++                        u64 s2 = 0;
++                        if (memory.VertexCacheStamp(data_addr, data_size, s2) && s2 == s1) {
++                            vcache_map[key] = VertexCacheEntry{at, s1, g_vcr.frame};
++                        } else {
++                            // Changed while it was copied: used for this draw (as a copy into
++                            // the stream buffer would be), not kept
++                            vcache_map.erase(key);
++                            st.fill_torn++;
++                        }
++                        attribute_base = at;
++                        vc_buffer = vcache_buffer.handle;
++                        st.fill_n++;
++                        st.fill_b += data_size;
++                    }
++                }
++                if (use_ring) {
++                    RingCopy(array_ptr, src, data_size);
++                    st.ring_n++;
++                    st.ring_b += data_size;
++                }
++            }
++            st.vpath_ns += VertexCopyNow() - t0 - verify_ns;
++            VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
++            if (vc_buffer != 0) {
++                glBindBuffer(GL_ARRAY_BUFFER, vc_buffer);
++            }
++        }
++
+         u32 offset = 0;
+         for (u32 comp = 0; comp < loader.component_count && comp < 12; ++comp) {
+             u32 attribute_index = loader.GetComponent(comp);
+@@ -826,22 +1225,40 @@
+         }
+ 
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvAttr);
++        if (vc_buffer != 0) {
++            // (Back to what the state says is bound)
++            glBindBuffer(GL_ARRAY_BUFFER, vertex_buffer.GetHandle());
++        }
+         if (!copy_done) {
++            const bool vc_measure = VertexCacheMode() == 3;
++            const u64 vc_t0 = vc_measure ? VertexCopyNow() : 0;
+             res_cache.FlushRegion(data_addr, data_size);
+             // Through GpuRead, as AnalyzeVertexArray reads the indices: for a page the game keeps
+             // writing, from the copy that came with the command (the game may have written the
+             // page again since the hand-over), else the memory itself, as before (no copy then)
+             NoteVertexRead(data_addr, data_size);
++            u64 vc_s1 = 0;
++            const bool vc_ok1 =
++                vc_measure && memory.VertexCacheStamp(data_addr, data_size, vc_s1);
+             if (const u8* const src = memory.GpuRead(data_addr, data_size)) [[likely]] {
++                const u64 vc_t1 = vc_measure ? VertexCopyNow() : 0;
+                 RingCopy(array_ptr, src, data_size);
++                if (vc_measure) {
++                    const u64 vc_t2 = VertexCopyNow();
++                    g_vcm.s[0].copy_ns += vc_t2 - vc_t1;
++                    g_vcm.vpath_ns += vc_t2 - vc_t0;
++                    VcMeasureUse(memory, 0, data_addr, data_size, src, vc_ok1, vc_s1);
++                }
+             } else {
+                 std::memset(array_ptr, 0, data_size);
+             }
+             VideoCore::Timeline::SubLap(VideoCore::Timeline::SvVcopy);
+         }
+ 
+-        array_ptr += data_size;
+-        buffer_offset += data_size;
++        if (vc_buffer == 0) {
++            array_ptr += data_size;
++            buffer_offset += data_size;
++        }
+     }
+ 
+     for (std::size_t i = 0; i < enable_attributes.size(); ++i) {
+@@ -1007,13 +1424,23 @@
+     }
+     if (is_indexed && index_bytes != 0 && index_bytes <= INDEX_BUFFER_SIZE && IndexSingleRead()) {
+         FlushRegion(index_addr, static_cast<u32>(index_bytes));
++        const bool vc_measure = VertexCacheMode() == 3;
++        u64 vc_s1 = 0;
++        const bool vc_ok1 =
++            vc_measure && memory.VertexCacheStamp(index_addr, static_cast<u32>(index_bytes), vc_s1);
+         const u8* const src = memory.GpuRead(index_addr, static_cast<u32>(index_bytes));
+         if (src == nullptr) {
+             // As AnalyzeVertexArray does: nothing is drawn
+             return true;
+         }
+         u8* const copy = IndexScratch(index_bytes);
++        const u64 vc_t1 = vc_measure ? VertexCopyNow() : 0;
+         std::memcpy(copy, src, index_bytes);
++        if (vc_measure) {
++            g_vcm.s[1].copy_ns += VertexCopyNow() - vc_t1;
++            VcMeasureUse(memory, 1, index_addr, static_cast<u32>(index_bytes), src, vc_ok1,
++                         vc_s1);
++        }
+         scratch = copy;
+     }
+     VideoCore::Timeline::SubLap(VideoCore::Timeline::SvIdx);
+@@ -1098,7 +1525,14 @@
+         }
+         std::tie(buffer_ptr, buffer_offset, std::ignore) = index_buffer.Map(index_buffer_size, 4);
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvMap);
+-        RingCopy(buffer_ptr, index_data, index_buffer_size);
++        {
++            const bool vc_measure = VertexCacheMode() == 3;
++            const u64 vc_t1 = vc_measure ? VertexCopyNow() : 0;
++            RingCopy(buffer_ptr, index_data, index_buffer_size);
++            if (vc_measure) {
++                g_vcm.s[1].copy_ns += VertexCopyNow() - vc_t1;
++            }
++        }
+         VideoCore::Timeline::SubLap(VideoCore::Timeline::SvIcopy);
+         VideoCore::Timeline::SubCountAdd(VideoCore::Timeline::CIBytes, index_buffer_size);
+         index_buffer.Unmap(index_buffer_size);
+@@ -1767,6 +2201,9 @@
+ }
+ 
+ void RasterizerOpenGL::InvalidateRegion(PAddr addr, u32 size) {
++    if (VertexCacheMode() != 0) {
++        memory.VertexCacheTouch(addr, size, 4);
++    }
+     if (NothingToDoFromOtherThread(addr, size, true)) {
+         return;
+     }
+@@ -1775,6 +2212,9 @@
+ }
+ 
+ void RasterizerOpenGL::FlushAndInvalidateRegion(PAddr addr, u32 size) {
++    if (VertexCacheMode() != 0) {
++        memory.VertexCacheTouch(addr, size, 4);
++    }
+     if (NothingToDoFromOtherThread(addr, size, true)) {
+         VideoCore::FrameLiveness::NoteGuestRead(addr, size);
+         return;
+@@ -1786,6 +2226,7 @@
+ 
+ void RasterizerOpenGL::ClearAll(bool flush) {
+     GL_THREAD_HOP(ClearAll(flush));
++    vcache_map.clear();
+     res_cache.ClearAll(flush);
+ }
+ 

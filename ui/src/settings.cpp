@@ -540,15 +540,47 @@ namespace banana
 				menu, "peel_resolution", { "Use existing Peel setting", "0.75×", "1×", "1.25×", "1.5×", "1.75×", "2×" }, { "default", "0.75", "1", "1.25", "1.5", "1.75", "2" });
 			add(P3, "3ds", "Screen upscaling", "SGSR enlarges the completed picture to at least 2x output. Use 1x 3D resolution to reduce rendering work. Image quality and speed vary by game. Applies on the next launch.",
 				menu, "peel_upscaling", { "Use existing Peel setting", "Off", "SGSR 1", "SGSR 1 with edge direction" }, { "default", "off", "sgsr1", "sgsr1_edge" });
+			add(P3, "3ds", "Upscaling sharpness", "How sharp SGSR upscaling keeps the picture. It only matters when Screen upscaling is SGSR. Applies on the next launch.",
+				menu, "peel_sharpness", { "Use existing Peel setting", "50%", "100%", "150%", "200%" }, { "default", "50", "100", "150", "200" });
 			add(P3, "3ds", "Frame generation", "Zest fills the repeated frames of 30 fps games with generated in-between pictures on the top screen, for smoother motion. It uses extra GPU time and can slow GPU-heavy games; fast motion and effects may stay unsmoothed. Not used while fast-forwarding. Applies on the next launch.",
 				menu, "peel_framegen", { "Off", "On" }, { "off", "on" });
+			add(P3, "3ds", "30 fps pacing", "For games that run at 30 fps. Auto limits drawing when that helps smoothness. Always half always draws every other frame, which is wrong for 60 fps games. Applies on the next launch.",
+				menu, "peel_render_pace", { "Off", "Auto", "Always half" }, { "off", "auto", "2" });
 			add(P3, "3ds", "Screen fit", "How the top screen is fitted. Keep aspect: original shape, black bars above and below. Stretch to fill: no bars, 25% taller. Crop sides: no bars, correct shape, 10% cut from each side. Half-way: thin bars, 3% cut from each side, about 6% taller. The bottom screen never changes. F + L3 cycles while playing. Applies on the next launch.",
 				menu, "peel_screen_fit", { "Keep aspect", "Stretch to fill", "Crop sides", "Half-way" }, { "aspect", "stretch", "crop", "half" });
+			add(P3, "3ds", "FPS display", "Shows the game's frame rate while playing. Applies on the next launch.",
+				menu, "peel_fps", { "Off", "On" }, { "off", "on" });
 			add(P3, "3ds", "3DS language", "The emulated 3DS system language. Games that support it can use it the next time they launch.",
 				menu, "peel_language",
 				{ "Use existing Peel setting", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish", "Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese" },
 				{ "default", "Korean", "English", "Japanese", "French", "German", "Italian", "Spanish", "Dutch", "Portuguese", "Russian", "Traditional Chinese", "Simplified Chinese" });
+			add(P3, "3ds", "Shader cache size", "Space on the card for the graphics driver's stored shaders, shared by all 3DS games. A bigger limit keeps more of them. The emulator's per-game shader files are not limited by this. Applies on the next launch.",
+				menu, "peel_shader_cache", { "512 MB", "1 GB", "2 GB" }, { "512M", "1G", "2G" });
+			add(P3, "3ds", "Delete shader cache", "Deletes the stored shaders of all 3DS games. Saves are not touched. Games stutter again the first time each scene is seen. Press A twice.",
+				"", "peel-shader-clear", { "" }, { "" }, Item::ACTION);
+			add(P3, "3ds", "More 3DS settings", "System, input and texture settings for 3DS games in Peel.", "", "peel_more", {}, {}, Item::PAGE);
 			add(P3, "3ds", "Hotkeys", "The buttons you can use while playing a 3DS game in Peel.", "", "hotkeys_peel", {}, {}, Item::PAGE);
+			{
+				const char* PM = "More 3DS settings";
+				add(PM, "3ds", "System region", "The emulated 3DS system region. Applies on the next launch.",
+					menu, "peel_region", { "Use existing Peel setting", "Auto", "Japan", "USA", "Europe", "Australia", "China", "Korea", "Taiwan" },
+					{ "default", "Auto", "Japan", "USA", "Europe", "Australia", "China", "Korea", "Taiwan" });
+				add(PM, "3ds", "3DS model", "Which 3DS model is emulated. Original 3DS may break games that need a New 3DS. Applies on the next launch.",
+					menu, "peel_model", { "Use existing Peel setting", "New 3DS", "Original 3DS" }, { "default", "new", "old" });
+				add(PM, "3ds", "Emulated CPU speed", "The speed of the emulated 3DS processor, not the handheld's clock. Values other than 100% can cause glitches or crashes. Applies on the next launch.",
+					menu, "peel_cpu_clock", { "Use existing Peel setting", "50%", "75%", "100%", "125%", "150%" }, { "default", "50", "75", "100", "125", "150" });
+				add(PM, "3ds", "Texture sampling", "How the emulated 3DS reads textures: the game's own choice, sharp nearest pixels, or smooth linear filtering. Applies on the next launch.",
+					menu, "peel_texture_sampling", { "Use existing Peel setting", "Game's own", "Nearest (sharp pixels)", "Linear (smooth)" },
+					{ "default", "GameControlled", "NearestNeighbor", "Linear" });
+				add(PM, "3ds", "Right stick", "What the handheld's right stick does in 3DS games. Applies on the next launch.",
+					menu, "peel_right_stick", { "Use existing Peel setting", "C-Stick and touch pointer", "Touch pointer", "C-Stick" },
+					{ "default", "c_stick_and_touchscreen", "touchscreen_pointer", "c_stick" });
+				add(PM, "3ds", "Right stick dead zone", "How far the right stick can move before the game sees it. Applies on the next launch.",
+					menu, "peel_deadzone", { "Use existing Peel setting", "0%", "5%", "10%", "15%", "20%", "25%", "30%", "35%" },
+					{ "default", "0", "5", "10", "15", "20", "25", "30", "35" });
+				add(PM, "3ds", "Microphone", "What games hear from the microphone. The handheld's real microphone is not used. Applies on the next launch.",
+					menu, "peel_mic", { "Use existing Peel setting", "Off", "Noise (for blow-into-mic parts)" }, { "default", "none", "static_noise" });
+			}
 		}
 		std::vector<std::string> shaderNames, shaderValues;
 		shaderChoices(data, shaderNames, shaderValues);
@@ -1364,6 +1396,7 @@ namespace banana
 				{ "hotkeys_sd", "SuperDrastic hotkeys" },
 				{ "hotkeys_bds", "BananaDS hotkeys" },
 				{ "settings_3ds", "Nintendo 3DS" },
+				{ "peel_more", "More 3DS settings" },
 				{ "hotkeys_peel", "Peel hotkeys" },
 					{ "ra_second", "Second screen", "retroarch_panel" },
 				{ "ra_picture", "Picture & sound" },	// (a submenu: its shader's "Off" is not the page's state)
@@ -1486,6 +1519,17 @@ namespace banana
 				message = rc == 0 ? (key == "nds-reset-buttons" ? "DraStic's buttons are Banana's again." : key == "nds-reset-ds-buttons" ? "L2, R2, L3 and R3 are Banana's again." : "Back to Banana's settings.")
 					: out.empty() ? "Couldn't reset: the card may be read-only." : out;
 				return CHANGED;
+			}
+			if (it.key == "peel-shader-clear")
+			{
+				armed = -1;
+				FILE* p = popen("/usr/libexec/banana/peel-shader-clear 2>&1", "r");
+				std::string out;
+				if (p) { char ln[256]; while (fgets(ln, sizeof ln, p)) out += ln; }
+				bool ok = p && pclose(p) == 0;
+				while (!out.empty() && out.back() == '\n') out.pop_back();
+				message = ok ? "Shader cache deleted." : out.empty() ? "Couldn't delete the shader cache." : out;
+				return MOVED;
 			}
 			if (it.key == "ra_reset")
 			{
@@ -2467,7 +2511,7 @@ namespace banana
 			else if (state == "error") help = "The last sync didn't work: " + syncLine.substr(6) + ".";
 		}
 		if ((cur.key == "hs_server" || cur.key == "hs_forget") && !message.empty()) help = message;
-		if ((cur.key == "switch" || cur.key == "ra_reset" || cur.key.compare(0, 10, "nds-reset-") == 0) && !message.empty()) help = message;
+		if ((cur.key == "switch" || cur.key == "ra_reset" || cur.key == "peel-shader-clear" || cur.key.compare(0, 10, "nds-reset-") == 0) && !message.empty()) help = message;
 		if (cur.key == "colors")
 		{
 			ScreenColors c = ScreenColors::load(data + "/screen-colors.conf");

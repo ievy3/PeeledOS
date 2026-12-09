@@ -1,0 +1,371 @@
+--- a/src/video_core/shader/generator/glsl_shader_decompiler.cpp
++++ b/src/video_core/shader/generator/glsl_shader_decompiler.cpp
+@@ -272,6 +272,23 @@
+         return std::move(shader_source);
+     }
+ 
++    std::size_t Size() const {
++        return shader_source.size();
++    }
++
++    std::string Slice(std::size_t begin, std::size_t end) const {
++        return shader_source.substr(begin, end - begin);
++    }
++
++    /// Drops what was written from the given size on, to write something else in its place.
++    void Truncate(std::size_t size) {
++        shader_source.resize(size);
++    }
++
++    void AddRaw(std::string_view text) {
++        shader_source += text;
++    }
++
+     int scope = 0;
+ 
+ private:
+@@ -320,11 +337,12 @@
+     GLSLGenerator(const std::set<Subroutine>& subroutines, const ProgramCode& program_code,
+                   const SwizzleData& swizzle_data, u32 main_offset,
+                   const RegGetter& inputreg_getter, const RegGetter& outputreg_getter,
+-                  bool sanitize_mul, KnownBools known_bools, bool inline_branches)
++                  bool sanitize_mul, KnownBools known_bools, bool inline_branches,
++                  bool straight_jumps)
+         : subroutines(subroutines), program_code(program_code), swizzle_data(swizzle_data),
+           main_offset(main_offset), inputreg_getter(inputreg_getter),
+           outputreg_getter(outputreg_getter), sanitize_mul(sanitize_mul), known_bools(known_bools),
+-          inline_branches(inline_branches) {
++          inline_branches(inline_branches), straight_jumps(straight_jumps) {
+ 
+         Generate();
+     }
+@@ -334,6 +352,21 @@
+     }
+ 
+ private:
++    /// A "{ jmp_to = ...; break; }" written by a JMPC or JMPU
++    struct JumpWritten {
++        u32 target;
++        bool conditional;       ///< Inside an if on the condition or the bool uniform
++        int scope;              ///< Scope of the line
++        std::size_t text_begin; ///< Where the line starts in the shader written so far
++        std::size_t text_end;   ///< Where it ends
++    };
++
++    /// A case of a jmp_to dispatcher whose next step is known during translation
++    struct StraightBlock {
++        std::string code;           ///< Code of the case, without its final jump
++        std::optional<u32> jump_to; ///< Label it jumps to at the end; none: next case
++    };
++
+     /// Gets the Subroutine object corresponding to the specified address.
+     const Subroutine& GetSubroutine(u32 begin, u32 end) const {
+         auto iter = subroutines.find(Subroutine{begin, end});
+@@ -745,8 +778,11 @@
+             case OpCode::Id::JMPU: {
+                 if (const auto jumps = ResolveBoolTest(instr, known_bools)) {
+                     if (*jumps) {
++                        const std::size_t text_begin = shader.Size();
+                         shader.AddLine("{{ jmp_to = {}u; break; }}",
+                                        instr.flow_control.dest_offset.Value());
++                        jumps_written.push_back({instr.flow_control.dest_offset.Value(), false,
++                                                 shader.scope, text_begin, shader.Size()});
+                         // Nothing that follows runs, up to the next label.
+                         offset = PROGRAM_END - 1;
+                     }
+@@ -765,6 +801,8 @@
+                 ++shader.scope;
+                 shader.AddLine("{{ jmp_to = {}u; break; }}",
+                                instr.flow_control.dest_offset.Value());
++                jumps_written.push_back({instr.flow_control.dest_offset.Value(), true, shader.scope,
++                                         shader.Size(), shader.Size()});
+ 
+                 --shader.scope;
+                 shader.AddLine("}}");
+@@ -825,6 +863,7 @@
+                 const u32 else_offset = instr.flow_control.dest_offset;
+                 const u32 endif_offset =
+                     instr.flow_control.dest_offset + instr.flow_control.num_instructions;
++                blocks_written.emplace_back(if_offset, endif_offset);
+ 
+                 if (const auto first_branch = ResolveBoolTest(instr, known_bools)) {
+                     offset = endif_offset - 1;
+@@ -883,6 +922,7 @@
+                 ++shader.scope;
+ 
+                 auto& loop_sub = GetSubroutine(offset + 1, instr.flow_control.dest_offset + 1);
++                blocks_written.emplace_back(loop_sub.begin, loop_sub.end);
+                 CompileBranch(loop_sub);
+                 offset = instr.flow_control.dest_offset;
+ 
+@@ -930,6 +970,99 @@
+         return program_counter;
+     }
+ 
++    /**
++     * Keeps what the case of the given label in the jmp_to dispatcher just written does: its
++     * code without its final jump, and where it goes next, when that is known now. It is when
++     * the case wrote no jump at all (it falls through to the next case) or ends with a single
++     * jump that is always taken (its bool uniform is specialized), written in the case itself
++     * rather than in a branch. Returns false otherwise.
++     */
++    bool RecordStraightBlock(u32 label, std::size_t case_begin,
++                             std::map<u32, StraightBlock>& blocks) const {
++        StraightBlock block;
++        if (jumps_written.empty()) {
++            block.code = shader.Slice(case_begin, shader.Size());
++        } else {
++            const JumpWritten& jump = jumps_written.front();
++            if (jumps_written.size() != 1 || jump.conditional || jump.scope != shader.scope ||
++                jump.text_end != shader.Size()) {
++                return false;
++            }
++            block.code = shader.Slice(case_begin, jump.text_begin);
++            block.jump_to = jump.target;
++        }
++        blocks.emplace(label, std::move(block));
++        return true;
++    }
++
++    /**
++     * The code of a dispatcher whose every case is known (see RecordStraightBlock) without the
++     * dispatcher: the cases that run, in the order in which they run. Like the dispatcher, a
++     * case that does not jump goes on with the next case, the case after the last one and a
++     * jump to no case return false. A case run twice (a loop the dispatcher would never leave)
++     * gives nullopt, and the dispatcher stays.
++     */
++    std::optional<std::string> StraightCode(u32 begin, const std::set<u32>& labels,
++                                            const std::map<u32, StraightBlock>& blocks) const {
++        // Cases are written two scopes deeper (while, switch) than the function body.
++        const std::string case_indent(static_cast<std::size_t>(shader.scope + 2) * 4, ' ');
++        const std::string body_indent(static_cast<std::size_t>(shader.scope) * 4, ' ');
++        const std::string case_returns = "\n" + case_indent + "return true;\n";
++
++        std::string code;
++        std::string order;
++        std::set<u32> visited;
++        bool returns = false;
++        u32 label = begin;
++        while (true) {
++            const auto block = blocks.find(label);
++            if (block == blocks.end()) {
++                break;
++            }
++            if (!visited.insert(label).second) {
++                return std::nullopt;
++            }
++            order += fmt::format("{}{}", order.empty() ? "" : " ", label);
++            const std::string& block_code = block->second.code;
++            // Two scopes less indentation
++            std::size_t line_begin = 0;
++            while (line_begin < block_code.size()) {
++                std::size_t line_end = block_code.find('\n', line_begin);
++                line_end = line_end == std::string::npos ? block_code.size() : line_end + 1;
++                std::size_t skip = 0;
++                while (skip < 8 && line_begin + skip < line_end &&
++                       block_code[line_begin + skip] == ' ') {
++                    ++skip;
++                }
++                code.append(block_code, line_begin + skip, line_end - line_begin - skip);
++                line_begin = line_end;
++            }
++            if (block->second.jump_to) {
++                label = *block->second.jump_to;
++                continue;
++            }
++            // A case that ends with END in its own scope: nothing after it runs.
++            if (block_code.size() >= case_returns.size() &&
++                block_code.compare(block_code.size() - case_returns.size(), case_returns.size(),
++                                   case_returns) == 0) {
++                returns = true;
++                break;
++            }
++            const auto next = labels.upper_bound(label);
++            if (next == labels.end()) {
++                break;
++            }
++            label = *next;
++        }
++        std::string result = fmt::format("{}// jumps resolved, blocks in order: {}\n",
++                                         body_indent, order);
++        result += code;
++        if (!returns) {
++            result += body_indent + "return false;\n";
++        }
++        return result;
++    }
++
+     void Generate() {
+         if (sanitize_mul) {
+             shader.AddLine("vec4 sanitize_mul(vec4 lhs, vec4 rhs) {{");
+@@ -991,15 +1124,23 @@
+                 }
+             } else {
+                 labels.insert(subroutine.begin);
++                const std::size_t dispatcher_begin = shader.Size();
+                 shader.AddLine("uint jmp_to = {}u;", subroutine.begin);
+                 shader.AddLine("while (true) {{");
+                 ++shader.scope;
+ 
+                 shader.AddLine("switch (jmp_to) {{");
+ 
++                // With straight_jumps: each case's code and where it goes when it is done
++                bool straight = straight_jumps;
++                std::map<u32, StraightBlock> blocks;
++                blocks_written.clear();
++
+                 for (auto label : labels) {
+                     shader.AddLine("case {}u: {{", label);
+                     ++shader.scope;
++                    const std::size_t case_begin = shader.Size();
++                    jumps_written.clear();
+ 
+                     auto next_it = labels.lower_bound(label + 1);
+                     u32 next_label = next_it == labels.end() ? subroutine.end : *next_it;
+@@ -1009,6 +1150,10 @@
+                         // This happens only when there is a label inside a IF/LOOP block
+                         shader.AddLine("{{ jmp_to = {}u; break; }}", compile_end);
+                         labels.emplace(compile_end);
++                        straight = false;
++                    }
++                    if (straight) {
++                        straight = RecordStraightBlock(label, case_begin, blocks);
+                     }
+ 
+                     --shader.scope;
+@@ -1022,6 +1167,20 @@
+                 shader.AddLine("}}");
+ 
+                 shader.AddLine("return false;");
++
++                // No label inside an IF or LOOP block written in a case
++                for (const auto& [block_begin, block_end] : blocks_written) {
++                    const auto inside = labels.lower_bound(block_begin);
++                    if (inside != labels.end() && *inside < block_end) {
++                        straight = false;
++                    }
++                }
++                if (straight) {
++                    if (auto code = StraightCode(subroutine.begin, labels, blocks)) {
++                        shader.Truncate(dispatcher_begin);
++                        shader.AddRaw(*code);
++                    }
++                }
+             }
+ 
+             --shader.scope;
+@@ -1041,6 +1200,11 @@
+     const bool sanitize_mul;
+     const KnownBools known_bools;
+     const bool inline_branches;
++    const bool straight_jumps;
++    /// Jumps written since the current case of a jmp_to dispatcher began
++    std::vector<JumpWritten> jumps_written;
++    /// Code ranges of the IF and LOOP blocks written since the current dispatcher began
++    std::vector<std::pair<u32, u32>> blocks_written;
+     unsigned inline_depth{};
+     std::set<const Subroutine*> inlined;
+     std::set<const Subroutine*> referenced;
+@@ -1052,14 +1216,15 @@
+ std::string DecompileProgram(const ProgramCode& program_code, const SwizzleData& swizzle_data,
+                              u32 main_offset, const RegGetter& inputreg_getter,
+                              const RegGetter& outputreg_getter, bool sanitize_mul,
+-                             Pica::ShaderSetup::BoolSpecialization known_bools, bool inline_branches) {
++                             Pica::ShaderSetup::BoolSpecialization known_bools, bool inline_branches,
++                             bool straight_jumps) {
+ 
+     try {
+         auto subroutines =
+             ControlFlowAnalyzer(program_code, main_offset, known_bools).MoveSubroutines();
+         GLSLGenerator generator(subroutines, program_code, swizzle_data, main_offset,
+                                 inputreg_getter, outputreg_getter, sanitize_mul, known_bools,
+-                                inline_branches);
++                                inline_branches, straight_jumps);
+         return generator.MoveShaderCode();
+     } catch (const DecompileFail& exception) {
+         LOG_INFO(HW_GPU, "Shader decompilation failed: {}", exception.what());
+--- a/src/video_core/shader/generator/glsl_shader_decompiler.h
++++ b/src/video_core/shader/generator/glsl_shader_decompiler.h
+@@ -16,11 +16,15 @@
+  * Translates a PICA shader program to GLSL.
+  * @param known_bools bool uniforms that hold the given values whenever the result is used. Flow
+  * control that tests them is resolved during translation, leaving only the code that runs.
++ * @param straight_jumps a subroutine with jumps whose every jump is known during translation
++ * (always taken, or never taken: tests specialized bools) and that runs no code twice is written
++ * as the code that runs, in the order it runs, instead of a loop around a switch on the next
++ * jump target. Any other subroutine is written as without it.
+  */
+ std::string DecompileProgram(const Pica::ProgramCode& program_code,
+                              const Pica::SwizzleData& swizzle_data, u32 main_offset,
+                              const RegGetter& inputreg_getter, const RegGetter& outputreg_getter,
+                              bool sanitize_mul, Pica::ShaderSetup::BoolSpecialization known_bools,
+-                             bool inline_branches);
++                             bool inline_branches, bool straight_jumps = false);
+ 
+ } // namespace Pica::Shader::Generator::GLSL
+--- a/src/video_core/shader/generator/shader_gen.h
++++ b/src/video_core/shader/generator/shader_gen.h
+@@ -169,6 +169,8 @@
+     u8 separable_shader;
+ 
+     bool inline_branches{};
++    /// See GLSL::DecompileProgram
++    bool straight_jumps{};
+ 
+     /// PEEL_GL_VS_DIRECT_UNIFORMS: float uniforms read at a fixed index come from an ordinary
+     /// uniform array (peel_vs_f) instead of the vs_pica_data block; see GenerateVertexShader
+--- a/src/video_core/shader/generator/glsl_shader_gen.cpp
++++ b/src/video_core/shader/generator/glsl_shader_gen.cpp
+@@ -288,7 +288,7 @@
+         DecompileProgram(setup.GetProgramCode(), setup.GetSwizzleData(), config.state.main_offset,
+                          get_input_reg, get_output_reg, extra.sanitize_mul,
+                          {config.state.bool_uniform_mask, config.state.bool_uniform_values},
+-                         extra.inline_branches);
++                         extra.inline_branches, extra.straight_jumps);
+ 
+     if (program_source.empty()) {
+         return "";
+--- a/src/video_core/renderer_opengl/gl_shader_manager.cpp
++++ b/src/video_core/renderer_opengl/gl_shader_manager.cpp
+@@ -182,14 +182,31 @@
+     return driver.IsOpenGLES() ? mode : 0;
+ }
+ 
++// PEEL_GL_VS_STRAIGHT_JUMPS=1: vertex shader subroutines whose jumps are all known during
++// translation are written as straight code, not as a loop around a switch (see
++// GLSL::DecompileProgram). The same results from other shaders: their own disk cache file
++// ("-straight").
++static bool StraightJumps() {
++    static const bool enabled = [] {
++        const char* value = std::getenv("PEEL_GL_VS_STRAIGHT_JUMPS");
++        const bool on = value && std::strcmp(value, "1") == 0;
++        if (on) {
++            LOG_INFO(Render_OpenGL, "Vertex shader jumps known during translation: straight code");
++        }
++        return on;
++    }();
++    return enabled;
++}
++
+ static std::string DiskCacheFileSuffix(const Driver& driver) {
+-    return fmt::format("{}{}{}{}{}{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
++    return fmt::format("{}{}{}{}{}{}{}{}{}", host_depth_and_scissor ? "-hostdepth" : "",
+                        half_combiners && driver.IsOpenGLES() ? "-half" : "",
+                        InlineBranches() ? "-inline" : "", UseLightBounds(driver) ? "-lightbounds" : "",
+                        FoldBlackTev(driver) ? "-blacktev" : "",
+                        DirectFSUniforms(driver) ? "-directfs3" : "",
+                        TevReroundSkip(driver) ? "-reround" : "",
+-                       DirectVSUniforms(driver) != 0 ? "-directvs1" : "");
++                       DirectVSUniforms(driver) != 0 ? "-directvs1" : "",
++                       StraightJumps() ? "-straight" : "");
+ }
+ 
+ static u64 GetUniqueIdentifier(const Pica::RegsInternal& regs, const ProgramCode& code) {
+@@ -1678,6 +1695,7 @@
+         res.separable_shader = separable;
+         res.inline_branches = InlineBranches();
+         res.direct_uniforms = vs_direct_mode != 0;
++        res.straight_jumps = StraightJumps();
+         res.load_flags.fill(AttribLoadFlags::Float);
+ 
+         return res;

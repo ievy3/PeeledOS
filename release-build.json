@@ -1,21 +1,21 @@
 {
-  "version": "0.6.0.1-peeled.v8.2",
+  "version": "0.6.0.1-peeled.v8.3",
   "board": "rgds-plus",
-  "commit": "refs/tags/v8.2",
+  "commit": "refs/tags/v8.3",
   "peel": {
-    "version": "r14+8.2",
+    "version": "r17",
     "base": "r14",
     "zest_variant": "light",
-    "core_sha256": "a8d927c2c6a65b906c26b91efdb448b0bfb8911bdeab62e574d59160c2c059fc",
+    "core_sha256": "db4b8224a85a7af1b1d44616d8f8a547676d9c6326eca0fc96b651c3e316714d",
     "frontend_sha256": {
-      "light": "c5d15d926bb65e98765768f6e42177793066af0ae87bf15f2cb976e0440fe083",
+      "light": "5685e81e21e5477113a1a745ca74da21c1cd2ea9005812080694e0e48db7f84e",
       "new": "19d867aa55abc41c2dc1cb7f5bf8888bc2d9495a0b1599a77c4df5438fa53351",
       "original": "e83261bdcee967b15c0fbaf317dfbf905737da559a7ffd7c3e8cb67456d8d5ad"
     },
     "shader_cache_version_pin": "b82e1fb660199119d9179f90487cd2f9",
     "builtin_keyblob": false,
-    "core_build_date": "2026-12-08",
-    "core_source_path": "peel-8.2-source.tar.gz (core/ tree = Peel-r14-source.tar.gz core/ + patches/core/core-published-source-to-8.2.patch; or the 8.1 tree + patches/core/core-8.1-to-8.2.patch)",
+    "core_build_date": "2026-12-09",
+    "core_source_path": "peel-8.3-source.tar.gz (core/ tree = Peel-r14-source.tar.gz core/ + patches/core/core-published-source-to-8.3.patch; or the 8.2 tree + patches/core/core-8.2-to-8.3.patch)",
     "core_patches": [
       "peel-native-downscale.patch",
       "peel-box-downscale.patch",
@@ -23,12 +23,15 @@
       "sgsr/peel-sgsr.patch",
       "r14/r13-to-r14.patch",
       "patches/core-r14-to-8.1.patch (= ringskip-vs-cand1, ultra1-vs-ringskip, cand2-bundle, cand3-shader-freeze, cand4-index-single-read, in that order)",
-      "patches/core/core-8.1-to-8.2.patch (= 06-present-pipeline-and-vertex-copy, 07-draw-timers, 08-uniform-vertex-switches, 09-draw-staging-and-resolution-steps, 10-text-upload-and-exit-fixes, 11-fs-config-hoist, in that order)"
+      "patches/core/core-8.1-to-8.2.patch (= 06-present-pipeline-and-vertex-copy, 07-draw-timers, 08-uniform-vertex-switches, 09-draw-staging-and-resolution-steps, 10-text-upload-and-exit-fixes, 11-fs-config-hoist, in that order)",
+      "patches/core/core-8.2-to-8.3.patch (= 12-vs-uniforms-and-keep-attachments, 13-vertex-cache, 14-vs-straight-jumps, 15-render-pace, in that order)"
     ],
     "frontend_patches": [
       "peel-menu-language.patch",
       "zest/peel-framegen.patch",
-      "patches/peel/peel-screen-fit.patch (screen fit: aspect, stretch, crop, half; F + L3 cycles)"
+      "patches/peel/peel-screen-fit.patch (screen fit: aspect, stretch, crop, half; F + L3 cycles)",
+      "patches/peel/peel-speed-percent.patch (the F + Y overlay also shows the speed in percent)",
+      "patches/peel/peel-settings.patch (PEEL_FPS; pause menu rows: screen fit, FPS display, fast-forward)"
     ],
     "menu_languages": [
       "en",
@@ -77,7 +80,16 @@
       "PAN_GLTHREAD_KEEP_RANGE": "1",
       "PEEL_SCREEN_FIT": "peel_screen_fit from the menu, else the caller, else aspect",
       "PEEL_GL_FS_CONFIG_HOIST": "1 unless settings.conf peel_fs_hoist = off (or the caller sets another value); unset when off",
-      "PAN_JM_OVERLAP": "1 in the Peel process only, unless settings.conf peel_gpu_overlap = off (or the caller sets another value); unset when off"
+      "PAN_JM_OVERLAP": "1 in the Peel process only, unless settings.conf peel_gpu_overlap = off (or the caller sets another value); unset when off",
+      "PEEL_GL_VS_DIRECT_UNIFORMS": "1 unless settings.conf peel_vs_uniforms = off (or the caller sets another value); unset when off",
+      "PEEL_GL_KEEP_ATTACHMENTS": "1 unless settings.conf peel_keep_attachments = off (or the caller sets another value); unset when off",
+      "PEEL_GL_VERTEX_CACHE": "1 unless settings.conf peel_vertex_cache = off (or the caller sets another value); unset when off",
+      "PEEL_GL_VS_STRAIGHT_JUMPS": "1 unless settings.conf peel_straight_jumps = off (or the caller sets another value); unset when off",
+      "PEEL_GL_VERTEX_CACHE_MB": "4 when PEEL_GL_VERTEX_CACHE is set",
+      "PEEL_GL_RENDER_PACE": "auto or 2 from settings.conf peel_render_pace (or the caller); unset by default",
+      "MESA_DISK_CACHE_DATABASE": "1 unless the caller sets another value",
+      "MESA_SHADER_CACHE_MAX_SIZE": "512M, 1G or 2G from settings.conf peel_shader_cache (or the caller); 1G by default",
+      "PEEL_FPS": "1 when settings.conf peel_fps = on (or the caller sets 1); unset otherwise"
     },
     "mesa": {
       "libgallium_sha256": "8b1bdad76e3b0321a69a901af63995e0f00ecea719bdd24773369b515a956b38",
@@ -103,25 +115,50 @@
         "on",
         "off"
       ],
-      "missing": "on"
+      "missing": "on",
+      "peel_vs_uniforms": [
+        "on",
+        "off"
+      ],
+      "peel_keep_attachments": [
+        "on",
+        "off"
+      ],
+      "peel_vertex_cache": [
+        "on",
+        "off"
+      ],
+      "peel_straight_jumps": [
+        "on",
+        "off"
+      ]
+    },
+    "menu_added_in_8_3": {
+      "keys": [
+        "peel_sharpness",
+        "peel_render_pace",
+        "peel_fps",
+        "peel_shader_cache",
+        "peel_region",
+        "peel_model",
+        "peel_cpu_clock",
+        "peel_texture_sampling",
+        "peel_right_stick",
+        "peel_deadzone",
+        "peel_mic"
+      ],
+      "action": "Delete shader cache = /usr/libexec/banana/peel-shader-clear"
     }
   },
   "inputs": [
     {
-      "file": "banana-rgds-plus-0.6.0.1-peeled.v8.1.update.tar",
-      "sha256": "021810519f2394be93239d85c051527f9836e55cc79f37eddd301fd96f8d97a2",
-      "note": "the published v8.1 update; v8.2 replaces exactly azahar_libretro.so, libgallium-26.3.1.so, peel, banana-ui, ko.tsv, run-peel, peel-runtime.json and /etc/banana/version in its root filesystem"
-    },
-    {
-      "file": "test package 0.6.0.1-peeled.v8.1.3-u82c (not published)",
-      "sha256": "409cb8eca951da565841e7e42d98bc0bef8270473352c7e604b3abd60b164e86",
-      "note": "the package installed and booted on the test handheld; v8.2 differs from it only in /etc/banana/version and the text of peel-runtime.json"
+      "file": "banana-rgds-plus-0.6.0.1-peeled.v8.2.update.tar",
+      "sha256": "ac4c35826f50ccdb7eb8c423de35aa229d693893fb7a2afbc89ded94ca82926a",
+      "note": "the published v8.2 update; v8.3 changes azahar_libretro.so, peel, run-peel, peel-runtime.json, banana-ui, ko.tsv, /etc/banana/version and adds peel-shader-clear"
     }
   ],
   "kernel_sha256": "842c95c1b29163d806bc05429efae9bbdce63e2e0bea05c25299eb44bf001e21",
   "dtb_sha256": "5c64e973493bb4c8cb0e9f98f867882ffa33601bd067737c98ee18943d50165e",
-  "rootfs_squashfs_sha256": "632a95ef7dc47f086f1e5844ad4926aa531c55f330cfb3f91dc9234210525651",
-  "ui_sha256": "b98851d58a4f82cc902ee197ee8d2d37d4e3dd84db270581b2d623a041f9d45b",
-  "ui_lang_ko_sha256": "ebba989f1286eceb50fb86df69819eecca52505a4572d0eb03d656414686d325",
-  "launcher_md5": "c55a1bbb34dd54467fe9c95f39d787bc"
+  "rootfs_squashfs_sha256": "046eb0d892763e4e95986c52c5aff7698e14a804ac3892585cc87b1f4c4aefa5",
+  "ui_sha256": "7d01cb2314816264eaada0ee0c2542754a4cfefef8ace1df935c3304cfd229a6"
 }

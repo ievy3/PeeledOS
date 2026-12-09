@@ -1,0 +1,55 @@
+#!/bin/sh
+# Delete the Mesa and per-game shader caches when no 3DS game is running.
+set -u
+
+if pidof peel >/dev/null 2>&1; then
+    echo "A 3DS game is running."
+    exit 1
+fi
+
+state=${PEEL_STATE:-/data/peel}
+legacy=${PEEL_LEGACY:-/data/3ds-dev}
+mesa=$state/mesa
+save=$state/save
+[ ! -d "$legacy/mesa" ] || mesa=$legacy/mesa
+[ ! -d "$legacy/save" ] || save=$legacy/save
+
+case $mesa in
+    ""|/)
+        echo "Unsafe shader cache path." >&2
+        exit 1
+        ;;
+esac
+case $save in
+    ""|/)
+        echo "Unsafe shader cache path." >&2
+        exit 1
+        ;;
+esac
+
+failed=0
+remove_dir() {
+    dir=$1
+    case $dir in
+        ""|/)
+            echo "Unsafe shader cache path." >&2
+            failed=1
+            return
+            ;;
+    esac
+    if [ -d "$dir" ]; then
+        rm -rf -- "$dir" || failed=1
+    fi
+}
+
+remove_dir "$mesa/mesa_shader_cache"
+remove_dir "$mesa/mesa_shader_cache_db"
+remove_dir "$mesa/mesa_shader_cache_sf"
+remove_dir "$save/Azahar/shaders"
+sync
+
+if [ "$failed" -ne 0 ]; then
+    echo "Could not delete the shader cache." >&2
+    exit 1
+fi
+exit 0

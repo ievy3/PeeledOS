@@ -41,7 +41,18 @@ screen_fit=${PEEL_SCREEN_FIT:-aspect}
 #   fragment job is still drawing (PAN_JM_OVERLAP, given to the game process only).
 fs_hoist=${PEEL_GL_FS_CONFIG_HOIST:-1}
 gpu_overlap=${PAN_JM_OVERLAP:-1}
-unset PEEL_GL_FS_CONFIG_HOIST PAN_JM_OVERLAP
+# Core GL rendering features, same on/off rules as fs_hoist.
+vs_uniforms=${PEEL_GL_VS_DIRECT_UNIFORMS:-1}
+keep_attachments=${PEEL_GL_KEEP_ATTACHMENTS:-1}
+vertex_cache=${PEEL_GL_VERTEX_CACHE:-1}
+straight_jumps=${PEEL_GL_VS_STRAIGHT_JUMPS:-1}
+# Render pace: off unless the caller or settings.conf chooses auto or 2.
+render_pace=${PEEL_GL_RENDER_PACE:-off}
+fps=${PEEL_FPS:-}
+shader_cache_size=${MESA_SHADER_CACHE_MAX_SIZE:-}
+unset PEEL_GL_FS_CONFIG_HOIST PAN_JM_OVERLAP PEEL_GL_VS_DIRECT_UNIFORMS PEEL_GL_KEEP_ATTACHMENTS
+unset PEEL_GL_VERTEX_CACHE PEEL_GL_VERTEX_CACHE_MB PEEL_GL_VERTEX_CACHE_LOG PEEL_GL_VS_STRAIGHT_JUMPS PEEL_GL_RENDER_PACE
+unset PEEL_FPS MESA_SHADER_CACHE_MAX_SIZE
 if [ -r "$settings" ]; then
     peel_setting() {
         awk -v key="$1" '
@@ -65,28 +76,81 @@ if [ -r "$settings" ]; then
     case $(peel_setting peel_screen_fit) in aspect|stretch|crop|half) screen_fit=$(peel_setting peel_screen_fit) ;; esac
     case $(peel_setting peel_fs_hoist) in on) fs_hoist=1 ;; off) fs_hoist=0 ;; esac
     case $(peel_setting peel_gpu_overlap) in on) gpu_overlap=1 ;; off) gpu_overlap=0 ;; esac
+    case $(peel_setting peel_vs_uniforms) in on) vs_uniforms=1 ;; off) vs_uniforms=0 ;; esac
+    case $(peel_setting peel_keep_attachments) in on) keep_attachments=1 ;; off) keep_attachments=0 ;; esac
+    case $(peel_setting peel_vertex_cache) in on) vertex_cache=1 ;; off) vertex_cache=0 ;; esac
+    case $(peel_setting peel_straight_jumps) in on) straight_jumps=1 ;; off) straight_jumps=0 ;; esac
+    case $(peel_setting peel_render_pace) in off) render_pace=off ;; auto) render_pace=auto ;; 2) render_pace=2 ;; esac
+    case $(peel_setting peel_shader_cache) in 512M|1G|2G) shader_cache_size=$(peel_setting peel_shader_cache) ;; esac
+    case $(peel_setting peel_fps) in on) fps=1 ;; esac
     resolution=$(peel_setting peel_resolution)
     upscaling=$(peel_setting peel_upscaling)
     language=$(peel_setting peel_language)
+    sharpness=$(peel_setting peel_sharpness)
+    region=$(peel_setting peel_region)
+    model=$(peel_setting peel_model)
+    cpu_clock=$(peel_setting peel_cpu_clock)
+    texture_sampling=$(peel_setting peel_texture_sampling)
+    right_stick=$(peel_setting peel_right_stick)
+    deadzone=$(peel_setting peel_deadzone)
+    mic=$(peel_setting peel_mic)
     case "$resolution" in 0.75|1|1.25|1.5|1.75|2) ;; *) resolution= ;; esac
     case "$upscaling" in off|sgsr1|sgsr1_edge) ;; *) upscaling= ;; esac
     case "$language" in
         English|Japanese|French|Spanish|German|Italian|Dutch|Portuguese|Russian|Korean|"Traditional Chinese"|"Simplified Chinese") ;;
         *) language= ;;
     esac
-    if [ -n "$resolution$language$upscaling" ]; then
+    case "$sharpness" in 50|100|150|200) ;; *) sharpness= ;; esac
+    case "$region" in Auto|Japan|USA|Europe|Australia|China|Korea|Taiwan) ;; *) region= ;; esac
+    case "$cpu_clock" in 50|75|100|125|150) ;; *) cpu_clock= ;; esac
+    case "$texture_sampling" in GameControlled|NearestNeighbor|Linear) ;; *) texture_sampling= ;; esac
+    case "$right_stick" in c_stick_and_touchscreen|touchscreen_pointer|c_stick) ;; *) right_stick= ;; esac
+    case "$deadzone" in 0|5|10|15|20|25|30|35) ;; *) deadzone= ;; esac
+    case "$mic" in none|static_noise) ;; *) mic= ;; esac
+    overrides=
+    override_keys=
+    add_override() {
+        if [ -n "$overrides" ]; then
+            overrides="$overrides
+$1 = \"$2\""
+            override_keys="$override_keys $1"
+        else
+            overrides="$1 = \"$2\""
+            override_keys=$1
+        fi
+    }
+    [ -z "$resolution" ] || add_override citra_resolution_factor "$resolution"
+    [ -z "$language" ] || add_override citra_language_value "$language"
+    [ -z "$upscaling" ] || add_override citra_screen_upscaling "$upscaling"
+    [ -z "$sharpness" ] || add_override citra_screen_upscaling_sharpness "$sharpness"
+    [ -z "$region" ] || add_override citra_region_value "$region"
+    case "$model" in
+        new) add_override citra_is_new_3ds "New 3DS" ;;
+        old) add_override citra_is_new_3ds "Old 3DS" ;;
+    esac
+    [ -z "$cpu_clock" ] || add_override citra_cpu_clock_percentage "$cpu_clock"
+    [ -z "$texture_sampling" ] || add_override citra_texture_sampling "$texture_sampling"
+    [ -z "$right_stick" ] || add_override citra_analog_function "$right_stick"
+    [ -z "$deadzone" ] || add_override citra_analog_deadzone "$deadzone"
+    [ -z "$mic" ] || add_override citra_input_type "$mic"
+    if [ -n "$overrides" ]; then
         if override=$(mktemp /run/peel-options.XXXXXX); then
             trap 'rm -f "$override"' EXIT
-            if awk -v res="$resolution" -v lang="$language" -v upscale="$upscaling" '
+            if awk -v add="$overrides" -v keys="$override_keys" '
                 BEGIN {
-                    if (res != "") printf "citra_resolution_factor = \"%s\"\n", res
-                    if (lang != "") printf "citra_language_value = \"%s\"\n", lang
-                    if (upscale != "") printf "citra_screen_upscaling = \"%s\"\n", upscale
+                    print add
+                    split(keys, keylist, " ")
+                    for (i in keylist) wanted[keylist[i]] = 1
                 }
-                res != "" && /^[[:space:]]*citra_resolution_factor[[:space:]]*=/ { next }
-                lang != "" && /^[[:space:]]*citra_language_value[[:space:]]*=/ { next }
-                upscale != "" && /^[[:space:]]*citra_screen_upscaling[[:space:]]*=/ { next }
-                { print }
+                {
+                    eq = index($0, "=")
+                    if (eq) {
+                        name = substr($0, 1, eq - 1)
+                        gsub(/^[[:space:]]+|[[:space:]]+$/, "", name)
+                        if (name in wanted) next
+                    }
+                    print
+                }
             ' "$PEEL_OPTS" > "$override"; then
                 PEEL_OPTS=$override
             else
@@ -102,6 +166,14 @@ case "$screen_fit" in stretch|crop|half) ;; *) screen_fit=aspect ;; esac
 PEEL_SCREEN_FIT=$screen_fit
 export PEEL_MENU_LANGUAGE PEEL_TOP_FRAMEGEN PEEL_SCREEN_FIT
 case "$fs_hoist" in 1) export PEEL_GL_FS_CONFIG_HOIST=1 ;; esac
+case "$vs_uniforms" in 1) export PEEL_GL_VS_DIRECT_UNIFORMS=1 ;; esac
+case "$keep_attachments" in 1) export PEEL_GL_KEEP_ATTACHMENTS=1 ;; esac
+case "$vertex_cache" in 1) export PEEL_GL_VERTEX_CACHE=1 PEEL_GL_VERTEX_CACHE_MB=4 ;; esac
+case "$straight_jumps" in 1) export PEEL_GL_VS_STRAIGHT_JUMPS=1 ;; esac
+case "$render_pace" in auto|2) export PEEL_GL_RENDER_PACE=$render_pace ;; esac
+case "$shader_cache_size" in "") shader_cache_size=1G ;; esac
+export MESA_SHADER_CACHE_MAX_SIZE=$shader_cache_size
+case "$fps" in 1) export PEEL_FPS=1 ;; esac
 case "$gpu_overlap" in 1) ;; *) gpu_overlap=0 ;; esac
 
 HOME=$state
@@ -123,6 +195,9 @@ export PEEL_GLES_SEPARABLE_SHADERS="${PEEL_GLES_SEPARABLE_SHADERS:-0}"
 export PEEL_GL_STREAM_RING="${PEEL_GL_STREAM_RING:-1}" PEEL_GL_DIRECT_FS_UNIFORMS="${PEEL_GL_DIRECT_FS_UNIFORMS:-1}"
 export AZAHAR_GL_HALF_SCALE_TARGETS="${AZAHAR_GL_HALF_SCALE_TARGETS:-1}" AZAHAR_GL_INVALIDATE_MEMO="${AZAHAR_GL_INVALIDATE_MEMO:-1}"
 export AZAHAR_GL_ASYNC_SHADERS="${AZAHAR_GL_ASYNC_SHADERS:-2}"
+# Mesa driver shader cache packed into a few files: on exFAT one small file takes 128 KB, so the multi-file
+# cache was full at 8192 entries (29 MB of data) and kept evicting. 0 from the environment = old layout.
+export MESA_DISK_CACHE_DATABASE="${MESA_DISK_CACHE_DATABASE:-1}"
 # bundle1 (core cand4 + Peel Mesa with the glthread keep-range patch). Each can be turned off from the environment.
 # Ring fence skip: the core no longer asks the GPU about the fence of eight frames ago (user decision 2026-12-06: on).
 export PEEL_GL_RING_FENCE_SKIP="${PEEL_GL_RING_FENCE_SKIP:-1}"

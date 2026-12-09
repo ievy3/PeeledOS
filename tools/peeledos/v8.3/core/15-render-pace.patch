@@ -1,0 +1,145 @@
+--- a/src/video_core/gpu.h
++++ b/src/video_core/gpu.h
+@@ -218,6 +218,10 @@
+     /// VBlank the host could have met.
+     u64 PaceCompletion(Service::GSP::InterruptId id, u64 delay);
+ 
++    /// Called once at every VBlank, before a held image is let go: false when the held one is
++    /// to stay held over this VBlank (PEEL_GL_RENDER_PACE, see there)
++    bool PaceLetsGo();
++
+     friend class boost::serialization::access;
+     template <class Archive>
+     void serialize(Archive& ar, const u32 file_version);
+@@ -244,6 +248,13 @@
+         /// Bytes a row of the top screen's buffers, where the game is told "done" at
+         /// hand-over: then all of this is the emulation thread's, see GPU::Submit
+         u32 stride{};
++        /// PEEL_GL_RENDER_PACE: VBlanks counted, and the one at which a held image was last
++        /// let go
++        u64 vblanks{};
++        u64 let_go_at{};
++        /// PEEL_GL_RENDER_PACE=auto: what the model of the console's GPU gives the command lists
++        /// completed since then (nanoseconds)
++        u64 model_ns{};
+     };
+     RenderPace render_pace;
+ 
+--- a/src/video_core/gpu.cpp
++++ b/src/video_core/gpu.cpp
+@@ -1277,10 +1277,85 @@
+     return left > GUARD_NS ? left - GUARD_NS : 0;
+ }
+ 
++namespace {
++struct RenderPaceSetting {
++    /// VBlanks an image is held for at most (1: off)
++    u64 most = 1;
++    /// As long as the model of the console's GPU takes for it, instead of always "most"
++    bool by_model = false;
++};
++
++const RenderPaceSetting& PaceSetting() {
++    static const RenderPaceSetting setting = [] {
++        RenderPaceSetting s{};
++        const char* const value = std::getenv("PEEL_GL_RENDER_PACE");
++        if (value == nullptr) {
++            return s;
++        }
++        if (std::strncmp(value, "auto", 4) == 0) {
++            // auto: 1 or 2 VBlanks; auto3, auto4: up to 3 or 4
++            const char last = value[4];
++            s.most = last == '3' ? 3 : last == '4' ? 4 : 2;
++            s.by_model = true;
++        } else {
++            const long n = std::strtol(value, nullptr, 10);
++            s.most = n >= 2 && n <= 4 ? static_cast<u64>(n) : 1;
++        }
++        if (s.most > 1) {
++            LOG_INFO(HW_GPU,
++                     "PEEL_GL_RENDER_PACE: a game ahead of the display gets an image for the top "
++                     "screen every {} VBlanks",
++                     s.by_model ? "1 to " + std::to_string(s.most) +
++                                      " (by the model of the console's GPU)"
++                                : std::to_string(s.most));
++        }
++        return s;
++    }();
++    return setting;
++}
++} // namespace
++
++bool GPU::PaceLetsGo() {
++    // PEEL_GL_RENDER_PACE (unset, 0 or 1: off). A game whose completions are held for the VBlank
++    // (it finishes more than one image a VBlank, see MemoryTransfer) gets its next image no
++    // sooner than N VBlanks after the one before, as a console whose GPU takes longer than a
++    // VBlank for an image would give it. N=2 to 4 is fixed; "auto" makes it the VBlanks the
++    // model of the console's GPU (Pica::DelayGenerator) gives the command lists completed since
++    // the image before, 1 or 2 ("auto3", "auto4": up to 3 or 4), so that a game whose images are
++    // light keeps one a VBlank. A game that waits for the VBlank itself never has anything held
++    // and is not touched. What is held is let go at the latest 4 VBlanks after the last one, and
++    // at once before a save state (FinishHeldTransfer).
++    const RenderPaceSetting& setting = PaceSetting();
++    if (setting.most <= 1) {
++        return true;
++    }
++    const u64 now = ++render_pace.vblanks;
++    if (render_pace.held == 0) {
++        return true;
++    }
++    if (render_pace.let_go_at != 0) {
++        u64 wait = setting.most;
++        if (setting.by_model) {
++            const u64 vblank_ns = static_cast<u64>(cyclesToNs(static_cast<s64>(FRAME_TICKS)));
++            wait = std::clamp<u64>((render_pace.model_ns + vblank_ns - 1) / vblank_ns, 1,
++                                   setting.most);
++        }
++        if (now - render_pace.let_go_at < wait) {
++            return false;
++        }
++    }
++    render_pace.let_go_at = now;
++    render_pace.model_ns = 0;
++    return true;
++}
++
+ void GPU::SetInterruptHandler(Service::GSP::InterruptHandler handler) {
+     // What the model of the console's GPU makes of a completion's time goes through
+     // PaceCompletion on its way to the game
+     impl->deliver_interrupt = [this, handler](Service::GSP::InterruptId id, u64 delay) {
++        if (id == Service::GSP::InterruptId::P3D && PaceSetting().by_model) {
++            render_pace.model_ns += delay;
++        }
+         handler(id, PaceCompletion(id, delay));
+     };
+     // The service's handler schedules an event and wakes threads of the game: emulation
+@@ -1970,9 +2045,13 @@
+         impl->deliver_interrupt(Service::GSP::InterruptId::PDC1, 0);
+ 
+         // The image whose completion was held for this VBlank is the first of the new period
++        // (PEEL_GL_RENDER_PACE: unless it is to stay held over this one)
++        const bool let_go = PaceLetsGo();
+         if (render_pace.held != 0) {
+-            impl->deliver_interrupt(Service::GSP::InterruptId::PPF, render_pace.held_delay);
+-            render_pace.filled = std::exchange(render_pace.held, 0);
++            if (let_go) {
++                impl->deliver_interrupt(Service::GSP::InterruptId::PPF, render_pace.held_delay);
++                render_pace.filled = std::exchange(render_pace.held, 0);
++            }
+         } else {
+             render_pace.filled = 0;
+         }
+@@ -2004,8 +2083,12 @@
+     impl->signal_interrupt(Service::GSP::InterruptId::PDC1, 0);
+ 
+     // The image whose completion was held for this VBlank is the first of the new period
++    // (PEEL_GL_RENDER_PACE: unless it is to stay held over this one)
++    const bool let_go = PaceLetsGo();
+     if (render_pace.held != 0) {
+-        FinishHeldTransfer();
++        if (let_go) {
++            FinishHeldTransfer();
++        }
+     } else {
+         render_pace.filled = 0;
+     }
