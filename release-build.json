@@ -1,7 +1,7 @@
 {
-  "version": "0.6.0.1-peeled.v8.4",
+  "version": "0.7.0-peeled.v8.5",
   "board": "rgds-plus",
-  "commit": "refs/tags/v8.4",
+  "commit": "7b92d6e89514595d68e950936824ada91634d0ad",
   "peel": {
     "version": "r18",
     "base": "r14",
@@ -164,13 +164,28 @@
   },
   "inputs": [
     {
-      "file": "banana-rgds-plus-0.6.0.1-peeled.v8.3.update.tar",
-      "sha256": "d77d61588c4d4391849c37ffe6e8cc060e9240630deebae8792e70ed3c49352d",
-      "note": "the published v8.3 update; v8.4 changes azahar_libretro.so, run-peel, peel-runtime.json, banana-ui, ko.tsv and /etc/banana/version"
+      "file": "banana-rgds-plus.img.gz",
+      "sha256": "5d5e25ea93518ce67e093c9d29995bc79990b6b0905c27cd2a5209c9a1b93475",
+      "note": "BananaOS 0.7.0 RG DS Plus card layout and bootloader"
+    },
+    {
+      "file": "banana-rgds-plus-0.7.0.update.tar",
+      "sha256": "f97a39113cfce8613e55ff02a65d9b535a4362ad2f76dd5288bf3a45c07f7755",
+      "note": "BananaOS 0.7.0 base root filesystem and boot confirmation marker"
+    },
+    {
+      "file": "banana-rgds-plus-0.6.0.1-peeled.v8.4.update.tar",
+      "sha256": "e845b7c89896133ee88fe2163877bd4a52fac46bfee7f37f147eb78fb9f87242",
+      "note": "Peel r18 frontend, core and private Mesa"
     }
   ],
-  "kernel_sha256": "842c95c1b29163d806bc05429efae9bbdce63e2e0bea05c25299eb44bf001e21",
-  "dtb_sha256": "5c64e973493bb4c8cb0e9f98f867882ffa33601bd067737c98ee18943d50165e",
-  "rootfs_squashfs_sha256": "00a1611df9bf57a44947fe0e63c2ccb440a36be3565861de37dce66bc56f0578",
-  "ui_sha256": "e06d6039185d7f3e4be2aa6e14df3d73e6c268192d52d8465ff269fb7294c6c7"
+  "kernel_sha256": "68e0016752af0768f8ee01b0048c73b93d2730d4f3c4bd7ddaeda24ded849025",
+  "dtb_sha256": "0c62136cbfe7702e9f01527a0b32495b228eb95794a31d01fb5526693efc842f",
+  "rootfs_squashfs_sha256": "96507d25f6dcab1a905a8e8eb3ff653692c269646c4f6d5f3737632566bb5f40",
+  "ui_sha256": "f5d5c355b13a79e8dea5533c830157633a3e7fa54141ca9efa5736ceff2c1501",
+  "upstream_commit": "e66e52342ad42cb8346a5534403ef1ba4be55ea3",
+  "outputs": {
+    "banana-rgds-plus-0.7.0-peeled.v8.5.update.tar": "7f1fe54f33e3b794bb22e480ef71c41c38e47d82d0acdef010adcbdec66f0b09",
+    "PeeledOS-v8.5-rgds-plus.img.gz": "2c22606a0dee08f1fba68c9997c487df9c94c35f82154e0d77fc44898243e579"
+  }
 }

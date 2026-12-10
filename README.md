@@ -36,7 +36,7 @@ Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r
 1. Verify `banana-rgds-plus-0.7.0-peeled.v8.5.update.tar` against the accompanying `SHA256SUMS-rgds-plus.txt`.
 2. Copy the archive, still packed, to `banana/updates/` on the data partition.
 3. Open **Settings → System → Updates → Update**, select the local package and confirm. Restart when the write finishes. Games, saves and settings stay on the data partition.
-4. In **Settings → System → About**, check for **PeeledOS v8.5**. The System menu also offers **Previous version**. The first update from v8.4 uses its older updater, so automatic boot rollback starts with later updates.
+4. In **Settings → System → About**, check for **PeeledOS v8.5**. To return to the previous slot, choose **Settings → System → Updates → Previous version**. The first update from v8.4 uses its older updater, so automatic boot rollback starts with later updates.
 
 ### New card
 
@@ -69,6 +69,8 @@ For a combination, hold **F** first and then press the second button.
 In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or brightness, and **A** to select. The bottom screen also accepts touch. Press **B**, **START**, or tap **F** to resume.
 
 ## Testing status
+
+QEMU booted the v8.5 image through first-time setup and shutdown. The stock 0.7.0 Settings menu installed the v8.5 archive into slot B and confirmed the new boot. A separate v8.4 virtual card installed it through the v8.4 updater. Both kept the test save and data marker, enabled zram, reached the menu and booted their original slot again. Physical RG DS Plus testing of v8.5, including 3DS gameplay, is pending.
 
 The following device results are from v8.4. The v8.4 update installed over v8.3 and booted to the menu on the RG DS Plus. Dark Moon and Ultra Moon ran from a test folder using the shipped core and launcher. Gameplay from the installed system and manual use of the new menu rows still need checking. The [v8.4 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v8.4) include the measurements and test conditions.
 
