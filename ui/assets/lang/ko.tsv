@@ -2628,3 +2628,10 @@ settings		This game's precise multiplication	이 게임의 정밀 곱셈
 settings		On follows the 3DS's exact rules for multiplying numbers in vertex shaders. Off is faster in heavy scenes (a few percent more speed in some games) but can distort a picture in a game that relies on the exact rules. A game page can set this for one game. Switching it builds the shaders again, so the first visit to each scene pauses once more. Applies on the next launch.	켬은 꼭짓점 셰이더에서 숫자를 곱하는 3DS의 정확한 규칙을 따릅니다. 끔은 무거운 장면에서 더 빠르지만(게임에 따라 몇 % 더 빠름) 정확한 규칙에 기대는 게임에서는 그림이 틀어질 수 있습니다. 게임 페이지에서 한 게임에만 정할 수 있습니다. 바꾸면 셰이더를 다시 만들어서 각 장면의 첫 방문이 한 번 더 멈춥니다. 다음 실행부터 적용됩니다.
 settings		For this game only. Off skips the 3DS's exact rules for multiplying in vertex shaders: faster in heavy scenes, but a picture can distort in a game that needs them. As in Settings follows Settings > Nintendo 3DS > Precise multiplication. The first visit to each scene pauses once while its shaders are built again. Applies on the next launch.	이 게임에만 적용됩니다. 끔은 꼭짓점 셰이더의 정확한 곱셈 규칙을 건너뛰어 무거운 장면이 빨라지지만, 그 규칙이 필요한 게임에서는 그림이 틀어질 수 있습니다. 설정과 같게는 설정 > 닌텐도 3DS > 정밀 곱셈을 따릅니다. 셰이더를 다시 만들어서 각 장면의 첫 방문이 한 번 멈춥니다. 다음 실행부터 적용됩니다.
 settings		As in Settings	설정과 같게
+settings		Look & sound	화면 및 소리
+settings		Per system configurations	시스템별 설정
+settings		Emulator configurations	에뮬레이터별 설정
+settings		Reset options	초기화 옵션
+settings		Parental controls	자녀 보호
+settings		Save sync	저장 데이터 동기화
+settings		Daily play time	하루 플레이 시간

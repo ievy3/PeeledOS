@@ -58,6 +58,11 @@ for kind in base kernel; do
     (
         cd "$work/$kind"
         test "$(cat board)" = rgds-plus
+        input_version=$(cat VERSION)
+        if [[ $input_version != "$version" && ( $kind != base || $input_version != "${version%%-peeled.*}" ) ]]; then
+            echo "Incompatible $kind update: $input_version (building $version)" >&2
+            exit 1
+        fi
         sha256sum --check sha256sums
         test -s Image && test -s "$dtb" && test -s rootfs.squashfs
     )
@@ -66,6 +71,8 @@ done
 unsquashfs -no-progress -d "$work/rootfs" "$work/base/rootfs.squashfs"
 unsquashfs -no-progress -d "$work/kernel-root" "$work/kernel/rootfs.squashfs" lib/modules
 root="$work/rootfs"
+test "$(cat "$work/base/boot-confirm")" = 1
+test -x "$root/usr/libexec/banana/boot-guard"
 mv "$root/lib/modules" "$work/base-modules"
 cp -a "$work/kernel-root/lib/modules" "$root/lib/"
 install -m 0755 "$repo/system/rootfs/etc/init.d/rcS" "$root/etc/init.d/rcS"
@@ -75,6 +82,7 @@ install -m 0755 "$repo/system/rootfs/usr/libexec/banana/run-3ds" "$root/usr/libe
 for file in systems.conf systems.history; do
     install -m 0644 "$repo/system/rootfs/etc/banana/$file" "$root/etc/banana/$file"
 done
+install -m 0755 "$repo/system/rootfs/usr/libexec/banana/peel-shader-clear" "$root/usr/libexec/banana/peel-shader-clear"
 install -m 0755 "$menu_binary" "$root/usr/bin/banana-ui"
 install -D -m 0644 "$repo/system/rootfs/usr/share/licenses/banana-ui/Zstandard.txt" "$root/usr/share/licenses/banana-ui/Zstandard.txt"
 install -D -m 0644 "$repo/ui/assets/lang/ko.tsv" "$root/usr/share/banana/lang/ko.tsv"
@@ -95,6 +103,9 @@ install -m 0644 "$repo/ui/assets/rnds/systems.cfg" "$root/usr/share/banana/rnds/
 install -D -m 0644 "$repo/ui/assets/rnds/icons/3ds.png" "$root/usr/share/banana/rnds/icons/3ds.png"
 install -m 0644 "$repo/ui/assets/splash/peeled/"*.png "$root/usr/share/banana/splash/peeled/"
 printf '%s\n' "$version" > "$root/etc/banana/version"
+printf '%s\n' "${BANANA_BUILD_ID:-$version-rgds-plus}" > "$root/etc/banana/build"
+sed -i -e "s/^VERSION=.*/VERSION=\"$version\"/" -e "s/^VERSION_ID=.*/VERSION_ID=$version/" \
+    -e "s/^PRETTY_NAME=.*/PRETTY_NAME=\"PeeledOS ${version##*-peeled.}\"/" "$root/usr/lib/os-release"
 
 # Keep Peel's patched Mesa together under its own runtime. Store apps keep the base graphics stack.
 peel_mesa="$root/usr/lib/peel/mesa"
@@ -120,10 +131,11 @@ install -m 0755 "$repo/system/rootfs/usr/libexec/banana/run-peel" "$root/usr/lib
 mkdir "$work/$package"
 slot="$work/$package"
 cp "$work/kernel/"{Image,"$dtb",board} "$slot/"
+cp "$work/base/boot-confirm" "$slot/"
 printf '%s\n' "$version" > "$slot/VERSION"
 mksquashfs "$root" "$slot/rootfs.squashfs" -comp lz4 -Xhc -b 131072 -noappend -no-progress
 test "$(stat -c %s "$slot/rootfs.squashfs")" -le 268435456
-( cd "$slot" && sha256sum Image "$dtb" rootfs.squashfs > sha256sums )
+( cd "$slot" && sha256sum Image "$dtb" rootfs.squashfs boot-confirm > sha256sums )
 tar -C "$work" -cf "$work/$package.tar" "$package"
 
 # Preserve the original card's GPT, U-Boot and second boot slot.
@@ -143,7 +155,7 @@ if table["sectorsize"] != 512 or parts != expected:
 '
 mtype -i "$card@@16M" ::/extlinux/extlinux.conf > "$work/extlinux.conf"
 sed "s/@DTB@/${dtb%.dtb}/g" "$repo/buildroot/board/rgds/extlinux.conf.in" | diff - "$work/extlinux.conf"
-for file in Image "$dtb"; do
+for file in Image "$dtb" boot-confirm; do
     mcopy -o -i "$card@@16M" "$slot/$file" "::/a/$file"
     mtype -i "$card@@16M" "::/a/$file" | cmp - "$slot/$file"
 done
