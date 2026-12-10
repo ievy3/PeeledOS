@@ -1,0 +1,258 @@
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_blit_helper.cpp b/src/video_core/renderer_opengl/gl_blit_helper.cpp
+--- a/src/video_core/renderer_opengl/gl_blit_helper.cpp	2026-12-04 14:52:51.582241058 +0000
++++ b/src/video_core/renderer_opengl/gl_blit_helper.cpp	2026-12-10 09:08:40.447258503 +0000
+@@ -6,8 +6,10 @@
+ #include <cstdlib>
+ #include <dlfcn.h>
+ #include <string_view>
++#include "common/logging/log.h"
+ #include "common/scope_exit.h"
+ #include "common/settings.h"
++#include "common/settings.h"
+ #include "video_core/rasterizer_cache/pixel_format.h"
+ #include "video_core/renderer_opengl/gl_blit_helper.h"
+ #include "video_core/renderer_opengl/gl_driver.h"
+@@ -449,3 +451,158 @@
+ }
+ 
+ } // namespace OpenGL
++
++namespace OpenGL {
++
++namespace {
++// Port of host_shaders/format_reinterpreter/vulkan_relayout.comp (colour and RGB8 sources) to a
++// fragment shader. Fills part of an RGBA8 image from another image that holds the same guest
++// bytes with a different layout: another width, tiled or linear, another scale along an axis,
++// or (rgb8_source) three bytes to a pixel. A draw, and not an image store from a compute shader:
++// a tile-based GPU keeps a checksum per tile of what it last rendered there and leaves a tile
++// that comes out the same unwritten (Panfrost), which an image store does not invalidate.
++// Fragments outside the range are discarded and keep what the image had.
++constexpr const char* RELAYOUT_FRAG_SOURCE = R"GLSL(
++precision highp float;
++precision highp int;
++precision highp sampler2D;
++layout(binding = 0) uniform highp sampler2D source;
++layout(location = 2) uniform ivec4 u_eighths;    // dst_eighths, src_eighths_x, src_eighths_y, rgb8_source
++layout(location = 3) uniform ivec4 u_dst_layout; // dst_width, dst_height, dst_tiled, delta
++layout(location = 4) uniform ivec4 u_src_layout; // src_width, src_height, src_tiled, first_pixel
++layout(location = 5) uniform int u_end_pixel;
++layout(location = 0) out vec4 frag_color;
++
++int Div(int a, int b) {
++    return int((float(a) + 0.5) / float(b));
++}
++ivec2 Div(ivec2 a, int b) {
++    return ivec2((vec2(a) + 0.5) / float(b));
++}
++ivec2 Div(ivec2 a, ivec2 b) {
++    return ivec2((vec2(a) + 0.5) / vec2(b));
++}
++ivec2 FirstTexel(ivec2 pos, ivec2 eighths) {
++    return (pos * eighths * 2 + 7) >> 4;
++}
++ivec2 GuestPixel(ivec2 texel, int eighths) {
++    return Div(texel * 8 + 4, eighths);
++}
++int PixelIndex(ivec2 pos, int width, int height, int tiled) {
++    if (tiled == 0) {
++        return pos.y * width + pos.x;
++    }
++    int row = height - 1 - pos.y;
++    int x = pos.x & 7;
++    int y = row & 7;
++    int in_tile = (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) |
++                  ((x & 4) << 2) | ((y & 4) << 3);
++    return ((row >> 3) * (width >> 3) + (pos.x >> 3)) * 64 + in_tile;
++}
++ivec2 PixelPosition(int index, int width, int height, int tiled) {
++    if (tiled == 0) {
++        int row = Div(index, width);
++        return ivec2(index - row * width, row);
++    }
++    int tile = index >> 6;
++    int in_tile = index & 63;
++    int x = (in_tile & 1) | ((in_tile >> 1) & 2) | ((in_tile >> 2) & 4);
++    int y = ((in_tile >> 1) & 1) | ((in_tile >> 2) & 2) | ((in_tile >> 3) & 4);
++    int tiles_per_row = width >> 3;
++    int tile_row = Div(tile, tiles_per_row);
++    int row = tile_row * 8 + y;
++    return ivec2((tile - tile_row * tiles_per_row) * 8 + x, height - 1 - row);
++}
++ivec2 SourceTexel(int index, ivec2 in_pixel, ivec2 pixel_size) {
++    ivec2 pos = PixelPosition(index, u_src_layout.x, u_src_layout.y, u_src_layout.z);
++    ivec2 eighths = ivec2(u_eighths.y, u_eighths.z);
++    ivec2 low = FirstTexel(pos, eighths);
++    ivec2 high = FirstTexel(pos + 1, eighths);
++    return low + Div(in_pixel * (high - low), pixel_size);
++}
++
++void main() {
++    ivec2 dst_coord = ivec2(gl_FragCoord.xy);
++    int dst_eighths = u_eighths.x;
++    ivec2 dst_pixel = GuestPixel(dst_coord, dst_eighths);
++    ivec2 dst_first = FirstTexel(dst_pixel, ivec2(dst_eighths));
++    ivec2 in_pixel = dst_coord - dst_first;
++    ivec2 pixel_size = FirstTexel(dst_pixel + 1, ivec2(dst_eighths)) - dst_first;
++
++    int dst_index = PixelIndex(dst_pixel, u_dst_layout.x, u_dst_layout.y, u_dst_layout.z);
++    if (dst_index < u_src_layout.w || dst_index >= u_end_pixel) {
++        discard;
++    }
++    int delta = u_dst_layout.w;
++    int src_count = u_src_layout.x * u_src_layout.y;
++    if (u_eighths.w != 0) {
++        int first_byte = dst_index * 4 + delta;
++        int first = first_byte / 3;
++        if (first_byte < 0 || first + 1 >= src_count) {
++            discard;
++        }
++        vec3 one = texelFetch(source, SourceTexel(first, in_pixel, pixel_size), 0).bgr;
++        vec3 two = texelFetch(source, SourceTexel(first + 1, in_pixel, pixel_size), 0).bgr;
++        int skip = first_byte - first * 3;
++        vec4 bytes = skip == 0 ? vec4(one, two.x)
++                               : (skip == 1 ? vec4(one.yz, two.xy) : vec4(one.z, two));
++        frag_color = bytes.wzyx;
++    } else {
++        int src_index = dst_index + delta;
++        if (src_index < 0 || src_index >= src_count) {
++            discard;
++        }
++        frag_color = texelFetch(source, SourceTexel(src_index, in_pixel, pixel_size), 0);
++    }
++}
++)GLSL";
++} // Anonymous namespace
++
++bool BlitHelper::EnsureRelayoutProgram() {
++    if (relayout_tried) {
++        return relayout_linked;
++    }
++    relayout_tried = true;
++    relayout_program.SetDebugName("RelayoutRGBA8");
++    relayout_program.Create(HostShaders::FULL_SCREEN_TRIANGLE_VERT, RELAYOUT_FRAG_SOURCE);
++    GLint linked = GL_FALSE;
++    if (relayout_program.handle != 0) {
++        glGetProgramiv(relayout_program.handle, GL_LINK_STATUS, &linked);
++    }
++    relayout_linked = linked == GL_TRUE;
++    if (!relayout_linked) {
++        LOG_ERROR(Render_OpenGL, "Relayout program failed to build");
++    }
++    return relayout_linked;
++}
++
++bool BlitHelper::Relayout(Surface& source, Surface& dest,
++                          const VideoCore::TextureRelayout& relayout) {
++    if (!EnsureRelayoutProgram()) {
++        return false;
++    }
++    const auto previous = OpenGLState::GetCurState();
++    state.texture_units[0].texture_2d = source.Handle();
++    state.texture_units[0].target = GL_TEXTURE_2D;
++    state.texture_units[0].sampler = nearest_sampler.handle;
++
++    const GLuint program = relayout_program.handle;
++    glProgramUniform4i(program, 2, static_cast<s32>(dest.Scaling().EighthsX()),
++                       static_cast<s32>(source.Scaling().EighthsX()),
++                       static_cast<s32>(source.Scaling().EighthsY()),
++                       source.pixel_format == VideoCore::PixelFormat::RGB8 ? 1 : 0);
++    glProgramUniform4i(program, 3, static_cast<s32>(dest.width), static_cast<s32>(dest.height),
++                       dest.is_tiled ? 1 : 0, relayout.pixel_delta);
++    glProgramUniform4i(program, 4, static_cast<s32>(source.width),
++                       static_cast<s32>(source.height), source.is_tiled ? 1 : 0,
++                       static_cast<s32>(relayout.first_pixel));
++    glProgramUniform1i(program, 5, static_cast<s32>(relayout.end_pixel));
++
++    Draw(relayout_program, dest.Handle(), draw_fbo.handle, 0, relayout.dst_rect);
++    // The other conversions expect the filtering samplers they set up
++    state.texture_units[0].sampler = linear_sampler.handle;
++    previous.Apply();
++    return true;
++}
++
++} // namespace OpenGL
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_blit_helper.h b/src/video_core/renderer_opengl/gl_blit_helper.h
+--- a/src/video_core/renderer_opengl/gl_blit_helper.h	2026-12-04 14:52:51.580824375 +0000
++++ b/src/video_core/renderer_opengl/gl_blit_helper.h	2026-12-10 09:08:40.390608640 +0000
+@@ -35,6 +35,13 @@
+ 
+     void ResolveTexture(Surface& surface, u32 level = 0, u32 layer = 0);
+ 
++    /// Compiles the relayout program on first use: whether it can be used
++    bool EnsureRelayoutProgram();
++
++    /// Fills part of dest (RGBA8) from source, which holds the same guest bytes with another
++    /// layout (width, tiled or linear, scale, or three bytes to a pixel), on the host GPU
++    bool Relayout(Surface& source, Surface& dest, const VideoCore::TextureRelayout& relayout);
++
+ private:
+     void FilterAnime4K(Surface& surface, const VideoCore::TextureBlit& blit);
+     void FilterBicubic(Surface& surface, const VideoCore::TextureBlit& blit);
+@@ -69,6 +76,9 @@
+     OGLProgram d24s8_to_rgba8_ms;
+     OGLProgram rgba4_to_rgb5a1;
+     OGLProgram rgba4_to_rgb5a1_ms;
++    OGLProgram relayout_program;
++    bool relayout_tried{};
++    bool relayout_linked{};
+ 
+     OGLTexture temp_tex;
+     VideoCore::Extent temp_extent{};
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_texture_runtime.cpp b/src/video_core/renderer_opengl/gl_texture_runtime.cpp
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.cpp	2026-12-07 16:23:02.633382446 +0000
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.cpp	2026-12-10 10:13:38.746571279 +0000
+@@ -340,6 +340,33 @@
+     return true;
+ }
+ 
++bool TextureRuntime::CanRelayoutTextures(const Surface& source, const Surface& dest) const noexcept {
++    // AZAHAR_GL_RELAYOUT=0: the conversion is not done on the GPU (what is held by another
++    // surface is read back from it and loaded again)
++    static const bool off = [] {
++        const char* const value = std::getenv("AZAHAR_GL_RELAYOUT");
++        return value != nullptr && value[0] == '0';
++    }();
++    if (off || !driver.IsOpenGLES() || !GLAD_GL_ES_VERSION_3_1) {
++        return false;
++    }
++    if (dest.pixel_format != PixelFormat::RGBA8 ||
++        (source.pixel_format != PixelFormat::RGBA8 && source.pixel_format != PixelFormat::RGB8) ||
++        source.sample_count != 1 || dest.sample_count != 1 || source.IsCustom() ||
++        dest.IsCustom()) {
++        return false;
++    }
++    return const_cast<BlitHelper&>(blit_helper).EnsureRelayoutProgram();
++}
++
++bool TextureRuntime::RelayoutTextures(Surface& source, Surface& dest,
++                                      const VideoCore::TextureRelayout& relayout) {
++    const DebugScope scope(*this, Common::Vec4f{}, "TextureRuntime::RelayoutTextures");
++    PassStats::Note(PassStats::Pass::Copy, u64{relayout.dst_rect.GetWidth()} *
++                                               relayout.dst_rect.GetHeight());
++    return blit_helper.Relayout(source, dest, relayout);
++}
++
+ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
+                                   const VideoCore::TextureBlit& blit) {
+     const DebugScope scope(*this, Common::Vec4f{}, "TextureRuntime::BlitTextures");
+diff -ruN -x '*.orig' -x '*.rej' a/src/video_core/renderer_opengl/gl_texture_runtime.h b/src/video_core/renderer_opengl/gl_texture_runtime.h
+--- a/src/video_core/renderer_opengl/gl_texture_runtime.h	2026-12-07 16:23:02.637382460 +0000
++++ b/src/video_core/renderer_opengl/gl_texture_runtime.h	2026-12-10 09:08:40.188400792 +0000
+@@ -102,14 +102,11 @@
+     bool Reinterpret(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
+ 
+     /// Returns true if RelayoutTextures can convert from source to dest
+-    bool CanRelayoutTextures(const Surface&, const Surface&) const noexcept {
+-        return false;
+-    }
++    bool CanRelayoutTextures(const Surface& source, const Surface& dest) const noexcept;
+ 
+     /// Fills part of dest from source, which holds the same guest bytes with another layout
+-    bool RelayoutTextures(Surface&, Surface&, const VideoCore::TextureRelayout&) {
+-        return false;
+-    }
++    bool RelayoutTextures(Surface& source, Surface& dest,
++                          const VideoCore::TextureRelayout& relayout);
+ 
+     /// Fills the rectangle of the texture with the clear value provided
+     void ClearTexture(Surface& surface, const VideoCore::TextureClear& clear);

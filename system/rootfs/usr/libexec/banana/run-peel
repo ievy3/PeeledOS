@@ -46,13 +46,15 @@ vs_uniforms=${PEEL_GL_VS_DIRECT_UNIFORMS:-1}
 keep_attachments=${PEEL_GL_KEEP_ATTACHMENTS:-1}
 vertex_cache=${PEEL_GL_VERTEX_CACHE:-1}
 straight_jumps=${PEEL_GL_VS_STRAIGHT_JUMPS:-1}
-# Render pace: off unless the caller or settings.conf chooses auto or 2.
-render_pace=${PEEL_GL_RENDER_PACE:-off}
+# Render pace: auto unless the caller or settings.conf chooses off or 2 (default changed to auto in v8.4).
+render_pace=${PEEL_GL_RENDER_PACE:-auto}
 fps=${PEEL_FPS:-}
+# First-visit freezes: 2 = wait for each new shader (default), 3 = may leave out big draws for up to 40 ms a frame (settings.conf peel_shader_freeze = skip).
+async_shaders=${AZAHAR_GL_ASYNC_SHADERS:-2}
 shader_cache_size=${MESA_SHADER_CACHE_MAX_SIZE:-}
 unset PEEL_GL_FS_CONFIG_HOIST PAN_JM_OVERLAP PEEL_GL_VS_DIRECT_UNIFORMS PEEL_GL_KEEP_ATTACHMENTS
 unset PEEL_GL_VERTEX_CACHE PEEL_GL_VERTEX_CACHE_MB PEEL_GL_VERTEX_CACHE_LOG PEEL_GL_VS_STRAIGHT_JUMPS PEEL_GL_RENDER_PACE
-unset PEEL_FPS MESA_SHADER_CACHE_MAX_SIZE
+unset PEEL_FPS MESA_SHADER_CACHE_MAX_SIZE AZAHAR_GL_ASYNC_SHADERS
 if [ -r "$settings" ]; then
     peel_setting() {
         awk -v key="$1" '
@@ -83,6 +85,11 @@ if [ -r "$settings" ]; then
     case $(peel_setting peel_render_pace) in off) render_pace=off ;; auto) render_pace=auto ;; 2) render_pace=2 ;; esac
     case $(peel_setting peel_shader_cache) in 512M|1G|2G) shader_cache_size=$(peel_setting peel_shader_cache) ;; esac
     case $(peel_setting peel_fps) in on) fps=1 ;; esac
+    case $(peel_setting peel_shader_freeze) in wait) async_shaders=2 ;; skip) async_shaders=3 ;; esac
+    # Precise multiplication: the Settings value, then this game's own line in peel-per-game-accmul.conf ("<ROM file name> = on|off").
+    accurate_mul=$(peel_setting peel_accurate_mul)
+    game_accmul=$(awk -v rom="${1##*/}" '{ off = 0; t = $0; while ((i = index(t, " = ")) > 0) { off += i; t = substr(t, i + 1) } if (off && substr($0, 1, off - 1) == rom) v = substr($0, off + 3) } END { gsub(/[[:space:]]/, "", v); print v }' "$(dirname "$settings")/peel-per-game-accmul.conf" 2>/dev/null)
+    case "$game_accmul" in on|off) accurate_mul=$game_accmul ;; esac
     resolution=$(peel_setting peel_resolution)
     upscaling=$(peel_setting peel_upscaling)
     language=$(peel_setting peel_language)
@@ -120,6 +127,7 @@ $1 = \"$2\""
         fi
     }
     [ -z "$resolution" ] || add_override citra_resolution_factor "$resolution"
+    [ "$accurate_mul" != off ] || add_override citra_shaders_accurate_mul disabled
     [ -z "$language" ] || add_override citra_language_value "$language"
     [ -z "$upscaling" ] || add_override citra_screen_upscaling "$upscaling"
     [ -z "$sharpness" ] || add_override citra_screen_upscaling_sharpness "$sharpness"
@@ -194,7 +202,8 @@ export PEEL_GLES_SEPARABLE_SHADERS="${PEEL_GLES_SEPARABLE_SHADERS:-0}"
 # background shader builds on a second context. Each can be turned off from the environment.
 export PEEL_GL_STREAM_RING="${PEEL_GL_STREAM_RING:-1}" PEEL_GL_DIRECT_FS_UNIFORMS="${PEEL_GL_DIRECT_FS_UNIFORMS:-1}"
 export AZAHAR_GL_HALF_SCALE_TARGETS="${AZAHAR_GL_HALF_SCALE_TARGETS:-1}" AZAHAR_GL_INVALIDATE_MEMO="${AZAHAR_GL_INVALIDATE_MEMO:-1}"
-export AZAHAR_GL_ASYNC_SHADERS="${AZAHAR_GL_ASYNC_SHADERS:-2}"
+case "$async_shaders" in 2|3) ;; *) async_shaders=2 ;; esac
+export AZAHAR_GL_ASYNC_SHADERS=$async_shaders
 # Mesa driver shader cache packed into a few files: on exFAT one small file takes 128 KB, so the multi-file
 # cache was full at 8192 entries (29 MB of data) and kept evicting. 0 from the environment = old layout.
 export MESA_DISK_CACHE_DATABASE="${MESA_DISK_CACHE_DATABASE:-1}"
@@ -204,7 +213,7 @@ export PEEL_GL_RING_FENCE_SKIP="${PEEL_GL_RING_FENCE_SKIP:-1}"
 # Mesa glthread keeps the index range Azahar already computed (1 = keep, 0 = old behaviour, 2 = keep and verify, slow, tests only).
 export PAN_GLTHREAD_KEEP_RANGE="${PAN_GLTHREAD_KEEP_RANGE:-1}"
 # Core default (no line needed): PEEL_GL_INDEX_SINGLE_READ=1 reads the indices of a draw once. 0 = old double read.
-# OFF by default, documented switches (to try them: remove the "#" and change the ASYNC_SHADERS default above from 2 to 3):
+# Shader freeze mode 3 is now the menu setting "First-visit freezes" (settings.conf peel_shader_freeze = skip). Other switches, OFF by default:
 #   Shader freeze mode 3 = AZAHAR_GL_ASYNC_SHADERS=3. A draw to a screen-sized target may be left out while its program
 #   is still compiling, so first-visit freezes shrink but pieces pop in late (cand3 core and newer only).
 #   AZAHAR_GL_ASYNC_BUDGET_MS = milliseconds per frame that mode 3 may leave out (core default 40);

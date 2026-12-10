@@ -546,6 +546,10 @@ namespace banana
 				menu, "peel_framegen", { "Off", "On" }, { "off", "on" });
 			add(P3, "3ds", "30 fps pacing", "For games that run at 30 fps. Auto limits drawing when that helps smoothness. Always half always draws every other frame, which is wrong for 60 fps games. Applies on the next launch.",
 				menu, "peel_render_pace", { "Off", "Auto", "Always half" }, { "off", "auto", "2" });
+			add(P3, "3ds", "First-visit freezes", "A scene seen for the first time needs new shaders. Wait: the game pauses until they are built (up to several seconds, nothing is missing). Skip some drawing: a big draw may be left out for up to 40 ms per frame while its shader builds, so the pause is much shorter, but the screen can flash black for a moment and objects can appear late. Applies on the next launch.",
+				menu, "peel_shader_freeze", { "Wait", "Skip some drawing" }, { "wait", "skip" });
+			add(P3, "3ds", "Precise multiplication", "On follows the 3DS's exact rules for multiplying numbers in vertex shaders. Off is faster in heavy scenes (a few percent more speed in some games) but can distort a picture in a game that relies on the exact rules. A game page can set this for one game. Switching it builds the shaders again, so the first visit to each scene pauses once more. Applies on the next launch.",
+				menu, "peel_accurate_mul", { "On", "Off" }, { "on", "off" });
 			add(P3, "3ds", "Screen fit", "How the top screen is fitted. Keep aspect: original shape, black bars above and below. Stretch to fill: no bars, 25% taller. Crop sides: no bars, correct shape, 10% cut from each side. Half-way: thin bars, 3% cut from each side, about 6% taller. The bottom screen never changes. F + L3 cycles while playing. Applies on the next launch.",
 				menu, "peel_screen_fit", { "Keep aspect", "Stretch to fill", "Crop sides", "Half-way" }, { "aspect", "stretch", "crop", "half" });
 			add(P3, "3ds", "FPS display", "Shows the game's frame rate while playing. Applies on the next launch.",
@@ -5883,6 +5887,13 @@ namespace banana
 			const std::string g = gbaEmulator(romName);
 			for (int i = 1; i < 3; i++) if (g == GBA_EMUS[i]) pgGba = i;
 		}
+		pgAccMul = 0;
+		if (system == "3ds")
+		{
+			pgRows.insert(pgRows.begin(), PG_ACCMUL);
+			const std::string a = perGame("peel-per-game-accmul.conf", romName);
+			pgAccMul = a == "on" ? 1 : a == "off" ? 2 : 0;
+		}
 		pgDelAll = pgDelArmed = pgChanged = false;
 		if (deletableRom(path)) pgRows.push_back(PG_DELETE);	// (last: never the row the page opens on)
 		std::string cur = gameEmulator(romName);
@@ -5944,6 +5955,13 @@ namespace banana
 				pgGba = (pgGba + d + 3) % 3;
 				pgChanged = true;
 				setPerGame("gba-per-game.conf", pgRom, GBA_EMUS[pgGba]);	// (kept at once, as the DS rows)
+				return MOVED;
+			}
+			else if (row == PG_ACCMUL)
+			{
+				pgAccMul = (pgAccMul + d + 3) % 3;
+				pgChanged = true;
+				setPerGame("peel-per-game-accmul.conf", pgRom, pgAccMul == 1 ? "on" : pgAccMul == 2 ? "off" : "");	// (kept at once)
 				return MOVED;
 			}
 			else if (row == PG_3D) pg3d = (pg3d + d + 3) % 3;
@@ -6047,7 +6065,11 @@ namespace banana
 	std::string Settings::gameHelpOf(int row)
 	{
 		const bool plus = peeled::boardId() == "rgds-plus";
-		return row == PG_GBA
+		return row == PG_ACCMUL
+				? "For this game only. Off skips the 3DS's exact rules for multiplying in vertex shaders: faster in heavy scenes, but a picture can "
+				  "distort in a game that needs them. As in Settings follows Settings > Nintendo 3DS > Precise multiplication. The first visit to each scene pauses once "
+				  "while its shaders are built again. Applies on the next launch."
+				: row == PG_GBA
 				? "GBA DS: kyannon's emulator, its map or HUD on the bottom screen for the games it supports. BananaOS's: RetroArch "
 				  "on one screen and the game panel on the other, with the Pokémon and game companions. As the list: the Game Boy "
 				  "Advance list's own way; with GBA DS switched on there, a game a companion is for still gets BananaOS's."
@@ -6102,6 +6124,7 @@ namespace banana
 		if (gsh.empty()) gsh = getConfValue(data + "/superdrastic.conf", "DSFLIP_SHADER", "none");
 		std::string gshName = gsh;
 		for (size_t i = 1; i < pgShaderValues.size(); i++) if (pgShaderValues[i] == gsh) gshName = pgShaderNames[i];
+		const std::string accValue = pgAccMul == 1 ? std::string("On") : pgAccMul == 2 ? std::string("Off") : std::string("As in Settings");
 		const std::string gbaValue = pgGba ? std::string(GBA_EMU_NAMES[pgGba]) : std::string("As the list");
 		const std::string emuValue = pgEmu ? std::string(GAME_EMU_NAMES[pgEmu]) : std::string("As in Settings (") + (global == "bananads" ? "BananaDS" : "SuperDrastic") + ")";
 		const std::string shValue = pgShader ? pgShaderNames[pgShader] : "As in Settings: " + gshName;	// (names have brackets of their own)
@@ -6128,11 +6151,11 @@ namespace banana
 		const int n = (int)pgRows.size();
 		const PgRow row = n ? pgRows[std::min(pgRow, n - 1)] : PG_NAME;
 		const std::string nameValue = gameName.empty() ? "As scraped" : gameName, sortValue = gameSort.empty() ? "By its name" : gameSort;
-		auto label = [](PgRow r) { return r == PG_EMU || r == PG_GBA ? "Emulator" : r == PG_SHADER ? "Shader" : r == PG_3D ? "Threaded 3D" : r == PG_RES ? "3D resolution" : r == PG_MIC ? "Microphone" : r == PG_TIMING ? "Timing" : r == PG_CPU ? "DS CPU speed"
+		auto label = [](PgRow r) { return r == PG_ACCMUL ? "Precise multiplication" : r == PG_EMU || r == PG_GBA ? "Emulator" : r == PG_SHADER ? "Shader" : r == PG_3D ? "Threaded 3D" : r == PG_RES ? "3D resolution" : r == PG_MIC ? "Microphone" : r == PG_TIMING ? "Timing" : r == PG_CPU ? "DS CPU speed"
 			: r == PG_NAME ? "Name" : r == PG_SORT ? "Sort title" : r == PG_DELETE ? "Delete game..." : r == PG_ACH ? "Achievements" : r == PG_GUIDE ? "Guide"
 			: r == PG_ART_TOP ? "Box art, top screen" : r == PG_ART_BOTTOM ? "Box art, bottom screen" : "Box art"; };
 		auto artValue = [&](int at, const std::string& of) { return at ? lang::tr(GAME_ART_NAMES[at]) : lang::tr("System") + ": " + lang::tr(of); };
-		auto value = [&](PgRow r) { return r == PG_GBA ? gbaValue : r == PG_EMU ? emuValue : r == PG_SHADER ? shValue : r == PG_3D ? v3d : r == PG_RES ? vres : r == PG_MIC ? vmic : r == PG_TIMING ? vtiming : r == PG_CPU ? vcpu
+		auto value = [&](PgRow r) { return r == PG_ACCMUL ? accValue : r == PG_GBA ? gbaValue : r == PG_EMU ? emuValue : r == PG_SHADER ? shValue : r == PG_3D ? v3d : r == PG_RES ? vres : r == PG_MIC ? vmic : r == PG_TIMING ? vtiming : r == PG_CPU ? vcpu
 			: r == PG_NAME ? nameValue : r == PG_SORT ? sortValue : r == PG_ACH ? pgAchValue : r == PG_GUIDE ? pgGuide.substr(pgGuide.rfind('/') + 1)
 			: r == PG_ART_TOP ? artValue(pgArtTop, pgArtTopOf) : r == PG_ART_BOTTOM ? artValue(pgArtBottom, pgArtBottomOf)
 			: r == PG_DELETE ? std::string(pgDelArmed ? (pgDelAll ? "A again: the game, saves and art" : "A again: the game (saves kept)") : pgDelAll ? "With its saves, states and art" : "Keep its saves and art")
@@ -6142,7 +6165,7 @@ namespace banana
 		box("screen", false, 0, 0, 640, 480);
 		box("hero", false, 18, 20, 604, 436);
 		icon(pgNds ? "nds" : "gamepad", 50, HEAD_ICON_Y, 3);
-		text(row == PG_EMU || row == PG_GBA ? "This game's emulator" : row == PG_SHADER ? "This game's shader" : row == PG_3D ? "This game's 3D" : row == PG_RES ? "This game's 3D resolution" : row == PG_MIC ? "This game's microphone" : row == PG_TIMING ? "This game's timing" : row == PG_CPU ? "This game's DS CPU speed" : row == PG_NAME ? "This game's name" : row == PG_SORT ? "This game's sort title" : row == PG_DELETE ? "Delete this game" : row == PG_ACH ? "This game's achievements" : row == PG_GUIDE ? "This game's guide" : row == PG_ART_TOP ? "This game's top screen cover" : row == PG_ART_BOTTOM ? "This game's bottom screen cover" : "This game's box art",
+		text(row == PG_ACCMUL ? "This game's precise multiplication" : row == PG_EMU || row == PG_GBA ? "This game's emulator" : row == PG_SHADER ? "This game's shader" : row == PG_3D ? "This game's 3D" : row == PG_RES ? "This game's 3D resolution" : row == PG_MIC ? "This game's microphone" : row == PG_TIMING ? "This game's timing" : row == PG_CPU ? "This game's DS CPU speed" : row == PG_NAME ? "This game's name" : row == PG_SORT ? "This game's sort title" : row == PG_DELETE ? "Delete this game" : row == PG_ACH ? "This game's achievements" : row == PG_GUIDE ? "This game's guide" : row == PG_ART_TOP ? "This game's top screen cover" : row == PG_ART_BOTTOM ? "This game's bottom screen cover" : "This game's box art",
 			true, 17, 170, HEAD_SECTION_Y, p.muted, true, 1.4f);
 		{ AsNamed named(*this); textFit(pgTitle, true, 30, 170, HEAD_LABEL_Y, 420, p.ink, true); }
 		textFit(value(row), true, 22, 170, HEAD_VALUE_Y, 420, row == PG_DELETE && pgDelArmed ? Color::hex(0xff8a96) : p.accent, true);

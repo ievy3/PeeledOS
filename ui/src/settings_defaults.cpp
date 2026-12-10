@@ -40,6 +40,8 @@ namespace banana
 		const char* const PEEL_SHARPNESS[] = { "default", "50", "100", "150", "200", nullptr };
 		const char* const PEEL_RENDER_PACE[] = { "off", "auto", "2", nullptr };
 		const char* const PEEL_SHADER_CACHE[] = { "512M", "1G", "2G", nullptr };
+		const char* const PEEL_SHADER_FREEZE[] = { "wait", "skip", nullptr };
+		const char* const PEEL_ACCURATE_MUL[] = { "on", "off", nullptr };
 		const char* const PEEL_REGION[] = { "default", "Auto", "Japan", "USA", "Europe", "Australia", "China", "Korea", "Taiwan", nullptr };
 		const char* const PEEL_MODEL[] = { "default", "new", "old", nullptr };
 		const char* const PEEL_CPU_CLOCK[] = { "default", "50", "75", "100", "125", "150", nullptr };
@@ -123,11 +125,13 @@ namespace banana
 			{ "peel_upscaling", "default", ENUM, PEEL_UPSCALING, 0, 0, true },
 			{ "peel_sharpness", "default", ENUM, PEEL_SHARPNESS, 0, 0, true },
 			{ "peel_framegen", "off", ENUM, ON_OFF, 0, 0, true },
-			{ "peel_render_pace", "off", ENUM, PEEL_RENDER_PACE, 0, 0, true },
+			{ "peel_render_pace", "auto", ENUM, PEEL_RENDER_PACE, 0, 0, true },
 			{ "peel_screen_fit", "aspect", ENUM, PEEL_FIT, 0, 0, true },
 			{ "peel_fps", "off", ENUM, ON_OFF, 0, 0, true },
 			{ "peel_language", "default", ENUM, PEEL_LANG, 0, 0, true },
 			{ "peel_shader_cache", "1G", ENUM, PEEL_SHADER_CACHE, 0, 0, true },
+			{ "peel_shader_freeze", "wait", ENUM, PEEL_SHADER_FREEZE, 0, 0, true },
+			{ "peel_accurate_mul", "on", ENUM, PEEL_ACCURATE_MUL, 0, 0, true },
 			{ "peel_region", "default", ENUM, PEEL_REGION, 0, 0, true },
 			{ "peel_model", "default", ENUM, PEEL_MODEL, 0, 0, true },
 			{ "peel_cpu_clock", "default", ENUM, PEEL_CPU_CLOCK, 0, 0, true },
