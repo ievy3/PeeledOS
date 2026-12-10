@@ -31,6 +31,10 @@ Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r
 
 ## Install
 
+[Download the v8.5 update for an existing card](https://github.com/ievy3/PeeledOS/releases/download/v8.5/banana-rgds-plus-0.7.0-peeled.v8.5.update.tar) · [Download the v8.5 image for a blank card](https://github.com/ievy3/PeeledOS/releases/download/v8.5/PeeledOS-v8.5-rgds-plus.img.gz) · [Checksums](https://github.com/ievy3/PeeledOS/releases/download/v8.5/SHA256SUMS)
+
+On PeeledOS v8.4, you can also enable **Test versions** under **Settings → System → Updates** and choose **Check for updates**. On stock BananaOS 0.7.0, follow the local update steps below.
+
 ### Existing BananaOS 0.7.0 or PeeledOS v8.4 card
 
 1. Verify `banana-rgds-plus-0.7.0-peeled.v8.5.update.tar` against the accompanying `SHA256SUMS-rgds-plus.txt`.
