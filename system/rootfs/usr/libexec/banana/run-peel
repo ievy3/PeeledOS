@@ -73,7 +73,7 @@ if [ -r "$settings" ]; then
         ' "$settings"
     }
     # The pause menu follows the OS UI, independently of the emulated 3DS language.
-    case $(peel_setting language) in ko) menu_language=ko ;; esac
+    case $(peel_setting language) in ko) menu_language=ko ;; zh-cn) menu_language=zh-cn ;; zh-hant) menu_language=zh-hant ;; esac
     case $(peel_setting peel_framegen) in on) framegen=1 ;; off) framegen=0 ;; esac
     case $(peel_setting peel_screen_fit) in aspect|stretch|crop|half) screen_fit=$(peel_setting peel_screen_fit) ;; esac
     case $(peel_setting peel_fs_hoist) in on) fs_hoist=1 ;; off) fs_hoist=0 ;; esac
@@ -204,6 +204,14 @@ export PEEL_GL_STREAM_RING="${PEEL_GL_STREAM_RING:-1}" PEEL_GL_DIRECT_FS_UNIFORM
 export AZAHAR_GL_HALF_SCALE_TARGETS="${AZAHAR_GL_HALF_SCALE_TARGETS:-1}" AZAHAR_GL_INVALIDATE_MEMO="${AZAHAR_GL_INVALIDATE_MEMO:-1}"
 case "$async_shaders" in 2|3) ;; *) async_shaders=2 ;; esac
 export AZAHAR_GL_ASYNC_SHADERS=$async_shaders
+# v8.6 (frame-skip rebuild): automatic frame skip (user decision 2026-12-12). When the handheld falls behind the game, every other
+# image is left out (the game itself keeps full speed); screens that keep up are not touched. Off: settings.conf
+# peel_frameskip = off, or PEEL_GL_FRAMESKIP=0 from the environment.
+frameskip=${PEEL_GL_FRAMESKIP:-1}
+[ ! -r "$settings" ] || case $(awk -F= '{gsub(/[[:space:]]/,"",$1); gsub(/[[:space:]"]/,"",$2)} $1=="peel_frameskip"{v=$2} END{print v}' "$settings") in off) frameskip=0 ;; on) frameskip=1 ;; esac
+case "$frameskip" in 1) export PEEL_GL_FRAMESKIP=1 PEEL_FS_KEEP_FILLS=1 ;; *) unset PEEL_GL_FRAMESKIP ;; esac
+# v8.6 (frame-skip rebuild): draw-command savings measured with frame skip (picture unchanged).
+export PEEL_GLTHREAD_BATCHES="${PEEL_GLTHREAD_BATCHES:-64}" PEEL_PICA_SW_VERTEX_MEMO="${PEEL_PICA_SW_VERTEX_MEMO:-1}" PEEL_PICA_VS_WORKERS="${PEEL_PICA_VS_WORKERS:-1}" PEEL_WORK_RULES_DORMANT="${PEEL_WORK_RULES_DORMANT:-1}" PEEL_GL_APPLY_LEAN="${PEEL_GL_APPLY_LEAN:-1}" PEEL_GL_VERTEX_BINDING="${PEEL_GL_VERTEX_BINDING:-1}" PEEL_GL_FLUSH_FAST_NEG="${PEEL_GL_FLUSH_FAST_NEG:-1}" PEEL_GL_INDEX_ONE_PASS="${PEEL_GL_INDEX_ONE_PASS:-1}" PEEL_GL_FBH_INVALIDATE_SKIP="${PEEL_GL_FBH_INVALIDATE_SKIP:-1}" PEEL_GL_COMPOSE_NODRAIN="${PEEL_GL_COMPOSE_NODRAIN:-1}" PAN_GLTHREAD_ASYNC_FENCE="${PAN_GLTHREAD_ASYNC_FENCE:-1}" PEEL_PICA_GS_FASTEMIT="${PEEL_PICA_GS_FASTEMIT:-1}" PEEL_GL_SMALL_DRAWS="${PEEL_GL_SMALL_DRAWS:-6}"
 # Mesa driver shader cache packed into a few files: on exFAT one small file takes 128 KB, so the multi-file
 # cache was full at 8192 entries (29 MB of data) and kept evicting. 0 from the environment = old layout.
 export MESA_DISK_CACHE_DATABASE="${MESA_DISK_CACHE_DATABASE:-1}"

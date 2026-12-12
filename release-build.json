@@ -1,21 +1,21 @@
 {
-  "version": "0.7.0-peeled.v8.5",
+  "version": "0.7.0-peeled.v8.6",
   "board": "rgds-plus",
-  "commit": "7b92d6e89514595d68e950936824ada91634d0ad",
+  "commit": "refs/tags/v8.6",
   "peel": {
-    "version": "r18",
+    "version": "r20",
     "base": "r14",
     "zest_variant": "light",
-    "core_sha256": "2f910318da937d49240b88a91605ce1f04761f80de5e95f99df8567ec4bef8f0",
+    "core_sha256": "9dd2c7ea7f8c9f6582054ee3c1914f72375f9c780e43e0db9f4838d89d0fc3db",
     "frontend_sha256": {
-      "light": "5685e81e21e5477113a1a745ca74da21c1cd2ea9005812080694e0e48db7f84e",
+      "light": "320baf677d1c9c5263292ef7be6a8dd9c3f0541b4f7915e05c9a5481747c4873",
       "new": "19d867aa55abc41c2dc1cb7f5bf8888bc2d9495a0b1599a77c4df5438fa53351",
       "original": "e83261bdcee967b15c0fbaf317dfbf905737da559a7ffd7c3e8cb67456d8d5ad"
     },
     "shader_cache_version_pin": "b82e1fb660199119d9179f90487cd2f9",
     "builtin_keyblob": false,
-    "core_build_date": "2026-12-10",
-    "core_source_path": "peel-8.4-source.tar.gz (the 8.3 core tree of peel-8.3-source.tar.gz and earlier + patches/core/core-8.3-to-8.4.patch)",
+    "core_build_date": "2026-12-11",
+    "core_source_path": "peel-8.6-source.tar.gz, patches/core/core-8.4-to-8.6.patch applied to the v8.4 core tree",
     "core_patches": [
       "peel-native-downscale.patch",
       "peel-box-downscale.patch",
@@ -25,18 +25,22 @@
       "patches/core-r14-to-8.1.patch (= ringskip-vs-cand1, ultra1-vs-ringskip, cand2-bundle, cand3-shader-freeze, cand4-index-single-read, in that order)",
       "patches/core/core-8.1-to-8.2.patch (= 06-present-pipeline-and-vertex-copy, 07-draw-timers, 08-uniform-vertex-switches, 09-draw-staging-and-resolution-steps, 10-text-upload-and-exit-fixes, 11-fs-config-hoist, in that order)",
       "patches/core/core-8.2-to-8.3.patch (= 12-vs-uniforms-and-keep-attachments, 13-vertex-cache, 14-vs-straight-jumps, 15-render-pace, in that order)",
-      "patches/core/core-8.3-to-8.4.patch (= 16-gl-relayout: another layout of the same memory is converted on the GPU)"
+      "patches/core/core-8.3-to-8.4.patch (= 16-gl-relayout: another layout of the same memory is converted on the GPU)",
+      "patches/core/core-8.4-to-8.6.patch"
     ],
     "frontend_patches": [
       "peel-menu-language.patch",
       "zest/peel-framegen.patch",
       "patches/peel/peel-screen-fit.patch (screen fit: aspect, stretch, crop, half; F + L3 cycles)",
       "patches/peel/peel-speed-percent.patch (the F + Y overlay also shows the speed in percent)",
-      "patches/peel/peel-settings.patch (PEEL_FPS; pause menu rows: screen fit, FPS display, fast-forward)"
+      "patches/peel/peel-settings.patch (PEEL_FPS; pause menu rows: screen fit, FPS display, fast-forward)",
+      "patches/peel/peel-pause-menu-os-style.patch + src pmenu.h (pause menu drawn at panel resolution in the style of the PeeledOS settings)"
     ],
     "menu_languages": [
       "en",
-      "ko"
+      "ko",
+      "zh-cn",
+      "zh-hant"
     ],
     "menu_language_fallback": "en",
     "menu_settings": {
@@ -91,15 +95,32 @@
       "MESA_DISK_CACHE_DATABASE": "1 unless the caller sets another value",
       "MESA_SHADER_CACHE_MAX_SIZE": "512M, 1G or 2G from settings.conf peel_shader_cache (or the caller); 1G by default",
       "PEEL_FPS": "1 when settings.conf peel_fps = on (or the caller sets 1); unset otherwise",
-      "AZAHAR_GL_RELAYOUT": "not set by the launcher; 0 turns the GPU layout conversion off"
+      "AZAHAR_GL_RELAYOUT": "not set by the launcher; 0 turns the GPU layout conversion off",
+      "PEEL_GL_FRAMESKIP": "1 by default. Set peel_frameskip = off in settings.conf to disable.",
+      "PEEL_FS_KEEP_FILLS": "1 when automatic frame skipping is enabled",
+      "PEEL_GLTHREAD_BATCHES": "64",
+      "PEEL_PICA_SW_VERTEX_MEMO": "1",
+      "PEEL_PICA_VS_WORKERS": "1",
+      "PEEL_WORK_RULES_DORMANT": "1",
+      "PEEL_GL_APPLY_LEAN": "1",
+      "PEEL_GL_VERTEX_BINDING": "1",
+      "PEEL_GL_FLUSH_FAST_NEG": "1",
+      "PEEL_GL_INDEX_ONE_PASS": "1",
+      "PEEL_GL_FBH_INVALIDATE_SKIP": "1",
+      "PEEL_GL_COMPOSE_NODRAIN": "1",
+      "PAN_GLTHREAD_ASYNC_FENCE": "1",
+      "PEEL_PICA_GS_FASTEMIT": "1",
+      "PEEL_GL_SMALL_DRAWS": "6"
     },
     "mesa": {
-      "libgallium_sha256": "8b1bdad76e3b0321a69a901af63995e0f00ecea719bdd24773369b515a956b38",
+      "libgallium_sha256": "58b610e809142a81b9ea6eaa832f926de88d71b1bb6b9f9fac9fd2f245d4b34d",
       "patches": [
         "mesa-26.3.1-panfrost.patch",
         "r14/mesa-bocache-glthread.patch",
         "mesa26-glthread-keep-index-range.patch",
-        "mesa26-panfrost-jm-overlap.patch (switch PAN_JM_OVERLAP: second tiler heap, reduced vertex/tiler BO list)"
+        "mesa26-panfrost-jm-overlap.patch (switch PAN_JM_OVERLAP: second tiler heap, reduced vertex/tiler BO list)",
+        "patches/mesa/mesa26-glthread-queue-size.patch",
+        "patches/mesa/mesa26-glthread-async-fence-q2.patch"
       ],
       "build_id": "ac9a46b1d539dd1fe1e8223bb69cac7f90fde5df (kept equal to the v7.9 library so existing shader caches stay valid)"
     },
@@ -133,6 +154,10 @@
       "peel_straight_jumps": [
         "on",
         "off"
+      ],
+      "peel_frameskip": [
+        "on",
+        "off"
       ]
     },
     "menu_added_in_8_3": {
@@ -160,32 +185,37 @@
       "changed_default": {
         "peel_render_pace": "auto"
       }
-    }
+    },
+    "frontend_pause_menu": {
+      "style": "PEEL_MENU_STYLE=classic keeps the old menu; it is also the fallback when fonts or buffers fail",
+      "fonts_used_from_the_system": [
+        "banana/fonts/Inter-Medium.ttf",
+        "banana/fonts/Inter-SemiBold.ttf",
+        "rnds/fonts/fusion-pixel-12px-proportional-zh_hans.ttf"
+      ],
+      "freetype": "dlopen while the menu is open",
+      "languages": [
+        "en",
+        "ko",
+        "zh-cn",
+        "zh-hant"
+      ]
+    },
+    "core_note": "Automatic frame skipping, small draw batching and geometry shader fast emit. Diagnostics default to off."
   },
   "inputs": [
     {
-      "file": "banana-rgds-plus.img.gz",
-      "sha256": "5d5e25ea93518ce67e093c9d29995bc79990b6b0905c27cd2a5209c9a1b93475",
-      "note": "BananaOS 0.7.0 RG DS Plus card layout and bootloader"
-    },
-    {
-      "file": "banana-rgds-plus-0.7.0.update.tar",
-      "sha256": "f97a39113cfce8613e55ff02a65d9b535a4362ad2f76dd5288bf3a45c07f7755",
-      "note": "BananaOS 0.7.0 base root filesystem and boot confirmation marker"
-    },
-    {
-      "file": "banana-rgds-plus-0.6.0.1-peeled.v8.4.update.tar",
-      "sha256": "e845b7c89896133ee88fe2163877bd4a52fac46bfee7f37f147eb78fb9f87242",
-      "note": "Peel r18 frontend, core and private Mesa"
+      "file": "banana-rgds-plus-0.7.0-peeled.v8.5.update.tar",
+      "sha256": "7f1fe54f33e3b794bb22e480ef71c41c38e47d82d0acdef010adcbdec66f0b09",
+      "note": "Published v8.5 update. v8.6 changes the version, Peel frontend, core, private libgallium, runtime manifest, launcher and two Chinese language files."
     }
   ],
   "kernel_sha256": "68e0016752af0768f8ee01b0048c73b93d2730d4f3c4bd7ddaeda24ded849025",
   "dtb_sha256": "0c62136cbfe7702e9f01527a0b32495b228eb95794a31d01fb5526693efc842f",
-  "rootfs_squashfs_sha256": "96507d25f6dcab1a905a8e8eb3ff653692c269646c4f6d5f3737632566bb5f40",
+  "rootfs_squashfs_sha256": "7fc905662ac9a9467f6bc85228d96ae9ad7ed8eeabe4fec1b5be1b2178a2b70f",
   "ui_sha256": "f5d5c355b13a79e8dea5533c830157633a3e7fa54141ca9efa5736ceff2c1501",
   "upstream_commit": "e66e52342ad42cb8346a5534403ef1ba4be55ea3",
   "outputs": {
-    "banana-rgds-plus-0.7.0-peeled.v8.5.update.tar": "7f1fe54f33e3b794bb22e480ef71c41c38e47d82d0acdef010adcbdec66f0b09",
-    "PeeledOS-v8.5-rgds-plus.img.gz": "2c22606a0dee08f1fba68c9997c487df9c94c35f82154e0d77fc44898243e579"
+    "banana-rgds-plus-0.7.0-peeled.v8.6.update.tar": "8d195079cb53a16dfb94c36ca73d59934ce92c2d4063b3a2b588861f16d2bea0"
   }
 }

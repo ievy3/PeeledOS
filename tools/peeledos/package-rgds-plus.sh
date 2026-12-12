@@ -85,7 +85,9 @@ done
 install -m 0755 "$repo/system/rootfs/usr/libexec/banana/peel-shader-clear" "$root/usr/libexec/banana/peel-shader-clear"
 install -m 0755 "$menu_binary" "$root/usr/bin/banana-ui"
 install -D -m 0644 "$repo/system/rootfs/usr/share/licenses/banana-ui/Zstandard.txt" "$root/usr/share/licenses/banana-ui/Zstandard.txt"
-install -D -m 0644 "$repo/ui/assets/lang/ko.tsv" "$root/usr/share/banana/lang/ko.tsv"
+for lang in ko zh-cn zh-hant; do
+    install -D -m 0644 "$repo/ui/assets/lang/$lang.tsv" "$root/usr/share/banana/lang/$lang.tsv"
+done
 credits="$root/etc/banana/credits.txt"
 {
     cat "$repo/tools/peeledos/credits.txt"

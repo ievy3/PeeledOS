@@ -1,6 +1,6 @@
 # PeeledOS
 
-**PeeledOS v8.5 · Peel r18** brings PeeledOS to BananaOS 0.7.0 on the **Anbernic RG DS Plus**. An existing BananaOS 0.7.0 or PeeledOS v8.4 card can use the local update archive. The project includes PeeledOS boot animations, a Korean menu option and the dual-screen Peel frontend for Nintendo 3DS games.
+**PeeledOS v8.6 · BananaOS 0.7.0 · Peel r20** is available as a pre-release for the **Anbernic RG DS Plus**. PeeledOS includes custom boot animations, a Korean menu option and the dual-screen Peel frontend for Nintendo 3DS games. [Release notes and downloads](https://github.com/ievy3/PeeledOS/releases/tag/v8.6)
 
 [What's new](#whats-new) · [Install](#install) · [In-game shortcuts](#in-game-shortcuts) · [Testing status](#testing-status) · [Build](#build)
 
@@ -14,43 +14,43 @@ The previews show the animations across both screens. Press **A** or **START** t
 
 ## What's new
 
-The 0.7.0 base adds standalone PSP, FinalBurn Neo, per-system settings, parental controls, RomM and SFTP. Updates from stock 0.7.0 use its boot trial and confirmation. The Plus kernel includes the upstream joypad calibration and crash-log changes together with LZ4 zram. [BananaOS 0.7.0 release notes](https://github.com/Bananalinux/BananaLinux/releases/tag/v0.7.0)
+Peel r20 enables **automatic frame skipping**. When a game falls behind, Peel can repeat the previous top-screen image so the game can keep up. Motion may look less smooth. To turn this off, set `peel_frameskip = off` in `/data/banana/settings.conf` and relaunch the game.
 
-Peel r18 converts reused video memory to the layout a game needs on the GPU. In one RG DS Plus run of the laboratory dialogue in Luigi’s Mansion: Dark Moon at 1×, v8.4 sustained 99–100% of full emulation speed across six measured sections. On v8.3 the same sections ranged from 73% to 100%.
-
-**30 fps pacing** now defaults to **Auto**. Under **First-visit freezes**, **Wait** pauses while shaders compile and **Skip some drawing** lets the game continue while some objects are temporarily missing. You can also set **Precise multiplication** for an individual game on its settings page. The update reuses the v8.3 shader cache.
+The new pause menu keeps the game on the top screen and puts larger controls and explanations on the bottom screen. Tap **F** to open it. The menu supports English, Korean, Simplified Chinese and Traditional Chinese. The system menu also includes new Chinese translations.
 
 The two optional picture settings are both **off** by default:
 
 - **Screen upscaling**: SGSR 1 (or SGSR 1 with edge direction) enlarges the finished top-screen picture to at least 2x. With 3D resolution 1x it gives a sharper 2x-sized picture with less rendering work than native 2x; it is not native 2x detail. See [SGSR](tools/peeledos/sgsr/README.md).
 - **Frame generation**: Zest, Peel's own GPU frame interpolation, fills the repeated frames of 30 fps games on the top screen for smoother motion. It does not speed up emulation and uses extra GPU time. See [Zest](tools/peeledos/zest/README.md).
 
-Peel r12's rendering corrections and English/Korean pause menu are unchanged ([r12 changes](tools/peeledos/r12.md)).
+The BananaOS 0.7.0 base includes standalone PSP, FinalBurn Neo, per-system settings, parental controls, RomM and SFTP. [BananaOS 0.7.0 release notes](https://github.com/Bananalinux/BananaLinux/releases/tag/v0.7.0)
 
 [All releases](https://github.com/ievy3/PeeledOS/releases) · [Earlier v7 builds](https://github.com/ievy3/PeeledOS/blob/v7.5/README.md#whats-new)
 
 ## Install
 
-[Download the v8.5 update for an existing card](https://github.com/ievy3/PeeledOS/releases/download/v8.5/banana-rgds-plus-0.7.0-peeled.v8.5.update.tar) · [Download the v8.5 image for a blank card](https://github.com/ievy3/PeeledOS/releases/download/v8.5/PeeledOS-v8.5-rgds-plus.img.gz) · [Checksums](https://github.com/ievy3/PeeledOS/releases/download/v8.5/SHA256SUMS)
+[Download the v8.6 update](https://github.com/ievy3/PeeledOS/releases/download/v8.6/banana-rgds-plus-0.7.0-peeled.v8.6.update.tar) · [v8.6 checksums](https://github.com/ievy3/PeeledOS/releases/download/v8.6/SHA256SUMS)
 
-On PeeledOS v8.4, you can also enable **Test versions** under **Settings → System → Updates** and choose **Check for updates**. On stock BananaOS 0.7.0, follow the local update steps below.
+### Existing PeeledOS v8.5 card
 
-### Existing BananaOS 0.7.0 or PeeledOS v8.4 card
+Open **Settings → System → Updates**, enable **Test versions** and choose **Check for updates**. Download v8.6, apply it and restart.
 
-1. Verify `banana-rgds-plus-0.7.0-peeled.v8.5.update.tar` against the accompanying `SHA256SUMS-rgds-plus.txt`.
-2. Copy the archive, still packed, to `banana/updates/` on the data partition.
-3. Open **Settings → System → Updates → Update**, select the local package and confirm. Restart when the write finishes. Games, saves and settings stay on the data partition.
-4. In **Settings → System → About**, check for **PeeledOS v8.5**. To return to the previous slot, choose **Settings → System → Updates → Previous version**. The first update from v8.4 uses its older updater, so automatic boot rollback starts with later updates.
+### Local update
+
+1. Verify `banana-rgds-plus-0.7.0-peeled.v8.6.update.tar` against `SHA256SUMS-rgds-plus.txt`.
+2. Copy the unopened archive to `banana/updates/` on the data partition.
+3. Under **Settings → System → Updates → Update**, select the package and confirm. Restart when writing finishes.
+4. Check for **PeeledOS v8.6** in **Settings → System → About**. To roll back, choose **Previous version** under **Updates** and restart.
 
 ### New card
 
-Write `PeeledOS-v8.5-rgds-plus.img.gz` to a blank microSD card using a disk imager that accepts compressed images. Writing an image erases the selected card. Insert it in the RG DS Plus, power on and complete first-boot setup.
+Write the [v8.5 full card image](https://github.com/ievy3/PeeledOS/releases/download/v8.5/PeeledOS-v8.5-rgds-plus.img.gz) to a blank microSD card with a disk imager. Writing an image erases the selected card. Complete first-boot setup on the RG DS Plus, then apply the v8.6 update. [v8.5 image checksums](https://github.com/ievy3/PeeledOS/releases/download/v8.5/SHA256SUMS)
 
 ## Play 3DS games with Peel
 
 <img src="docs/img/peeledos/peel-3ds.png" width="128" alt="Pixel art of a blue New Nintendo 3DS LL with Peel on its top screen">
 
-Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel r18 displays the game across both screens. For games rebuilt with the Pocket Native PC kit, copy the kit's "Pocket Native" folder into `roms/3ds/` and select the same shelf.
+Put your own decrypted game dumps in `roms/3ds/` on the data partition. Open **Nintendo 3DS**, choose a game and start it. Peel r20 displays the game across both screens. For games rebuilt with the Pocket Native PC kit, copy the kit's "Pocket Native" folder into `roms/3ds/` and select the same shelf.
 
 Under **Settings → Nintendo DS / 3DS → Nintendo 3DS**, you can set the internal 3D resolution, top-screen fit, screen upscaling, frame generation and emulated console language, and look up Peel's hotkeys. Changes apply the next time you launch a game.
 
@@ -74,9 +74,7 @@ In the Peel menu, use **Up/Down** to move, **Left/Right** to adjust volume or br
 
 ## Testing status
 
-QEMU booted the v8.5 image through first-time setup and shutdown. The stock 0.7.0 Settings menu installed the v8.5 archive into slot B and confirmed the new boot. A separate v8.4 virtual card installed it through the v8.4 updater. Both kept the test save and data marker, enabled zram, reached the menu and booted their original slot again. Physical RG DS Plus testing of v8.5, including 3DS gameplay, is pending.
-
-The following device results are from v8.4. The v8.4 update installed over v8.3 and booted to the menu on the RG DS Plus. Dark Moon and Ultra Moon ran from a test folder using the shipped core and launcher. Gameplay from the installed system and manual use of the new menu rows still need checking. The [v8.4 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v8.4) include the measurements and test conditions.
+A handheld test build with the same core, driver, frontend and launcher settings ran Luigi’s Mansion: Dark Moon and Pokémon Ultra Moon. In a repeat test of the Dark Moon controls screen, emulation rose from 46.6–48.7 fps to 59–60 fps with frame skipping. Sustained skipping reduced the number of distinct top-screen images to about 15 per second. The final archive passed PC package checks. [Validation details](https://github.com/ievy3/PeeledOS/releases/download/v8.6/v8.6-validation.txt)
 
 See the [v8.0 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v8.0) for firmware validation, [SGSR](tools/peeledos/sgsr/README.md) and [Zest](tools/peeledos/zest/README.md) for those optional settings, and [r12 device checks](tools/peeledos/r12.md) for rendering and menu results. The inherited Store checks are in the [v7.7 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.7); the original rt11 measurements are in the [v7.6 release notes](https://github.com/ievy3/PeeledOS/releases/tag/v7.6).
 
@@ -84,7 +82,7 @@ When reporting an issue, include the firmware version, the steps to reproduce it
 
 ## Build
 
-Use Linux and a Buildroot-compatible toolchain. `make rgds-plus` builds the base image. The installer adds Mesa and Peel through the [RG DS Plus packaging instructions](tools/peeledos/README.md). For the v8.4 changes, see the [Peel r18 patch notes](https://github.com/ievy3/PeeledOS/blob/v8.4/tools/peeledos/v8.4/README.md). The [v8.4 source archive](https://github.com/ievy3/PeeledOS/releases/download/v8.4/peel-8.4-source.tar.gz) includes build instructions and patches to apply to the earlier sources listed in the release notes.
+Use Linux and a Buildroot-compatible toolchain. `make rgds-plus` builds the base image. The installer adds Mesa and Peel through the [RG DS Plus packaging instructions](tools/peeledos/README.md). See the [Peel r20 patches](tools/peeledos/v8.6/README.md) and the [v8.6 source archive](https://github.com/ievy3/PeeledOS/releases/download/v8.6/peel-8.6-source.tar.gz) for build instructions and source dependencies.
 
 ```sh
 make rgds-plus  # Base SD image and update archive

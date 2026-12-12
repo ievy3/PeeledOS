@@ -3225,3 +3225,209 @@ menu		%ldm	%ld分
 settings		%d s	%d 秒
 settings		%d min	%d 分钟
 settings		%d h %d min	%d 小时 %d 分钟
+# PeeledOS additions (machine-assisted)
+settings		Display & sound	显示与声音
+settings		The speakers or the headphones, whichever is playing. The volume keys change it anywhere.	正在发声的扬声器或耳机的音量。音量键可在任何地方调节。
+settings		Nintendo DS / 3DS	Nintendo DS / 3DS
+settings		Emulator, buttons and other settings for Nintendo DS games.	Nintendo DS 游戏的模拟器、按键及其他设置。
+settings		Resolution, system language and hotkeys for 3DS games in Peel.	Peel 中 3DS 游戏的分辨率、系统语言和热键。
+settings		The resolution Peel draws at. Higher values can slow games down. Changes apply the next time you launch a game.	Peel 渲染时使用的分辨率。数值越高，游戏可能越慢。下次启动游戏时生效。
+settings		Screen upscaling	画面超分
+settings		SGSR enlarges the completed picture to at least 2x output. Use 1x 3D resolution to reduce rendering work. Image quality and speed vary by game. Applies on the next launch.	SGSR 将渲染完成的画面放大到至少 2 倍输出。3D 分辨率设为 1x 可减轻渲染负担。画质和速度因游戏而异。下次启动时生效。
+settings		SGSR 1	SGSR 1
+settings		SGSR 1 with edge direction	SGSR 1（边缘方向）
+settings		Frame generation	帧生成
+settings		Zest fills the repeated frames of 30 fps games with generated in-between pictures on the top screen, for smoother motion. It uses extra GPU time and can slow GPU-heavy games; fast motion and effects may stay unsmoothed. Not used while fast-forwarding. Applies on the next launch.	Zest 在 30 帧游戏的重复帧位置插入生成的中间画面，让上屏动作更流畅。它会额外占用 GPU，GPU 负担重的游戏可能变慢；快速动作和特效可能仍不流畅。快进时不使用。下次启动时生效。
+settings		Screen fit	画面适配
+settings		How the top screen is fitted. Keep aspect: original shape, black bars above and below. Stretch to fill: no bars, 25% taller. Crop sides: no bars, correct shape, 10% cut from each side. Half-way: thin bars, 3% cut from each side, about 6% taller. The bottom screen never changes. F + L3 cycles while playing. Applies on the next launch.	上屏画面的适配方式。保持比例：原始形状，上下黑边。拉伸填满：无黑边，纵向拉长 25%。裁切两侧：无黑边，形状正确，左右各裁掉 10%。折中：细黑边，左右各裁掉 3%，纵向约拉长 6%。下屏始终不变。游戏中按 F + L3 循环切换。下次启动时生效。
+settings		Keep aspect	保持比例
+settings		Stretch to fill	拉伸填满
+settings		Crop sides	裁切两侧
+settings		Half-way	折中
+settings		Cycle: keep aspect, stretch, crop, half-way.	循环切换：保持比例、拉伸、裁切、折中。
+settings		3DS language	3DS 系统语言
+settings		The emulated 3DS system language. Games that support it can use it the next time they launch.	模拟 3DS 的系统语言。支持该语言的游戏在下次启动时使用。
+settings		Use existing Peel setting	沿用现有 Peel 设置
+settings		Korean	韩语
+settings		Dutch	荷兰语
+settings		Portuguese	葡萄牙语
+settings		Russian	俄语
+settings		Traditional Chinese	繁体中文
+settings		Simplified Chinese	简体中文
+settings		Peel hotkeys	Peel 热键
+settings		The buttons you can use while playing a 3DS game in Peel.	在 Peel 中玩 3DS 游戏时可用的按键。
+settings		Tap F to open the Peel menu during a game.	游戏中轻按 F 打开 Peel 菜单。
+settings		Return from the 3DS game to the game list.	退出 3DS 游戏，返回游戏列表。
+settings		Save a screenshot of the 3DS game.	保存 3DS 游戏截图。
+settings		Toggle fast-forward in Peel.	开启或关闭 Peel 的快进。
+settings		The networks around: A on one joins it, with a password typed on the keyboard here (or by touch).	周围的网络：按 A 连接，密码用此处的键盘输入（也可触摸）。
+settings		Restarts into the other slot: the version that ran before the last update. Press A twice.	重启进入另一个插槽：上次更新前运行的版本。按 A 两次。
+settings		For working on Banana itself: ssh root@{address}, with the public keys in banana/ssh/authorized_keys on the card (no passwords). Files: scp -O (dropbear has no SFTP), or File sharing.	用于开发 Banana 本身：ssh root@{address}，使用卡上 banana/ssh/authorized_keys 中的公钥（无需密码）。传文件：scp -O（dropbear 不支持 SFTP），或使用文件共享。
+settings		Everywhere, in games too: both screens' backlights together. Each screen's own: Settings > Display & sound.	随处可用（包括游戏中）：同时调节两块屏幕的背光。单独调节某块屏幕：设置 > 显示与声音。
+settings		The people who made this version of BananaOS: development, translations, testing and thanks. A opens the list.	制作此版本 BananaOS 的人员：开发、翻译、测试与鸣谢。按 A 打开名单。
+settings		PeeledOS port and BananaOS contributors. A opens the credits.	PeeledOS 移植者与 BananaOS 贡献者。按 A 打开致谢名单。
+settings		RG DS Plus port and development	RG DS Plus 移植与开发
+settings		BananaDS's settings back to Banana's. Saves, save states and each game's clock stay. Press A twice.	将 BananaDS 的设置恢复为 Banana 默认值。存档、即时存档和每款游戏的时钟保留。按 A 两次。
+settings		What a computer asks for when it opens the share: name {name}, password {password}. A changes them (they are kept in banana/accounts.conf, which the share never shows).	电脑打开共享时所需的信息：名称 {name}，密码 {password}。按 A 可更改（保存在 banana/accounts.conf 中，共享中绝不显示该文件）。
+settings		Name {name}, password {password} (Sharing name and password, below).	名称 {name}，密码 {password}（见下方的共享名称与密码）。
+settings		Which systems sync on this handheld. A skipped system's games stay as they are on the card.	在这台掌机上同步哪些系统。跳过的系统，其游戏在卡上保持原样。
+bananads		LAST SAVE  %s	上次存档  %s
+menu		{from} wants to send {n} files	{from} 想发送 {n} 个文件
+menu		Received {n} files from {who}	收到来自 {who} 的 {n} 个文件
+menu		Sent {n} files to {who}	已向 {who} 发送 {n} 个文件
+menu		root@banana:~/roms/{lower(game.systemId)}$ stat \"{game.title}\"	root@banana:~/roms/{lower(game.systemId)}$ stat \"{game.title}\"
+menu		root@banana:~$ exec \"{game.rom}\"	root@banana:~$ exec \"{game.rom}\"
+menu		{from} wants to send 1 file	{from} 想发送 1 个文件
+menu		Received 1 file from {who}	收到来自 {who} 的 1 个文件
+menu		Sent 1 file to {who}	已向 {who} 发送 1 个文件
+settings		On {hsName}, open {url} (signed in) and enter {code}, then approve this handheld. Waiting...	在 {hsName} 上打开 {url}（需已登录），输入 {code}，然后批准此掌机。等待中…
+settings		Not paired. A looks for Romhost on the network (Homeport > ROMs > Pair a device shows its code); when none answers, type the address of a Romhost or a RomM server (a name or IP, and :port if it isn't the usual one). RomM then shows a code to enter on its Pair device page.	未配对。按 A 在网络上查找 Romhost（Homeport > ROMs > Pair a device 会显示配对码）；若无响应，请输入 Romhost 或 RomM 服务器的地址（名称或 IP，非默认端口时加 :port）。随后 RomM 会显示一个代码，请在其 Pair device 页面输入。
+settings		START	START
+settings		SELECT	SELECT
+settings		SHIFT	SHIFT
+settings		The menu's smaller looks: the top screen's motion, battery and clock, the boot animation, and what the DS cartridges show.	菜单的细节外观：上屏动态效果、电池与时钟、开机动画，以及 DS 卡带显示的内容。
+settings		What the Nintendo DS cartridges on the bottom screen show. Box art: the covers fetched by Box art (a game without one shows its own icon). Game icon: every game's own icon from the cartridge, as the DSi menu shows it. The top screen keeps the box art.	下屏的 Nintendo DS 卡带显示什么。封面：由“封面”功能下载的图片（没有封面的游戏显示自带图标）。游戏图标：像 DSi 菜单那样，每款游戏都显示卡带自带的图标。上屏仍显示封面。
+settings		SuperDrastic: DraStic straight onto both panels, with its own governor. BananaDS: Banana's own emulator (melonDS's core). Both draw 3D with the Gengis Engine at 2x and have their menu on F; each keeps its own settings on its page below. X on a game in the library picks one for that game alone.	SuperDrastic：DraStic 直接输出到双屏，使用自带的 CPU 调频策略。BananaDS：Banana 自家的模拟器（基于 melonDS 核心）。两者均用 Gengis Engine 以 2 倍分辨率渲染 3D，菜单用 F 打开；各自的设置保存在下方对应页面。在游戏库中对游戏按 X 可单独为它指定模拟器。
+settings		What L2, R2, L3 and R3 do in a DS game, the same in both emulators: swap the screens, fast-forward, blow on the mic, save or load a state, the menu, one of the DS's buttons, or nothing. F + R saves and F + L loads a state in both.	DS 游戏中 L2、R2、L3、R3 的功能，两个模拟器相同：交换屏幕、快进、对麦克风吹气、保存或读取即时存档、菜单、某个 DS 按键，或无功能。两者中 F + R 均为保存，F + L 均为读取即时存档。
+settings		SuperDrastic's own settings: its shader, 3D, CPU clock, frame pacing, microphone and low latency, its hotkeys, and its resets.	SuperDrastic 专属设置：着色器、3D、CPU 频率、帧节奏、麦克风与低延迟、热键以及重置选项。
+settings		BananaDS's own settings: its shader, 3D, edge marking and fog, frame pacing, CPU clock, timing, microphone and low latency, its hotkeys, and its reset.	BananaDS 专属设置：着色器、3D、轮廓描边与雾化、帧节奏、CPU 频率、时序、麦克风与低延迟、热键以及重置。
+settings		Experimental. On: no frame queue, each frame started as late as the panels allow: a press shows about two refreshes (35-40 ms) sooner, with the same sound.	实验性。开：不使用帧队列，每帧在屏幕允许的最晚时刻开始：按键约提前两次刷新（35-40 ms）显示，声音不变。
+settings		An early version. In Pokémon Diamond, Pearl, Platinum, HeartGold, SoulSilver, Black, White, Black 2 and White 2, a small icon in the touch screen's corner opens a companion: your battle, party, team score, what to catch here, a guide and the Pokédex. The game keeps running and keeps its buttons. BananaDS only.	早期版本。在宝可梦 钻石、珍珠、白金、心金、魂银、黑、白、黑2、白2 中，点触摸屏角落的小图标打开伴侣：对战、队伍、队伍评分、此处可捕捉的宝可梦、攻略和图鉴。游戏继续运行，按键照常使用。仅限 BananaDS。
+settings		For a Nuzlocke-style run: the companion keeps your first encounter on each route and the Pokémon you lost. Needs the NDS Pokémon companion on.	适用于 Nuzlocke 规则玩法：伴侣记录你在每条道路的首次遭遇和失去的宝可梦。需开启 NDS 宝可梦伴侣。
+settings		The buttons that do something in a DS game in BananaDS: its menu, quitting, swapping the screens, save states, and L2, R2, L3 and R3 as Buttons has them.	BananaDS 的 DS 游戏中有功能的按键：菜单、退出、交换屏幕、即时存档，以及按“按键”页设置的 L2、R2、L3、R3。
+settings		Experimental. On: no frame queue: each frame goes to the panels at the next refresh it can make, so a press shows about a refresh and a half (20-25 ms) sooner, the sound a little sooner too. Uneven frames (2x, heavy scenes) can show as small stutters the queue would hide, more on the RG DS Plus.	实验性。开：不使用帧队列，每帧在能赶上的下一次刷新时送到屏幕：按键约提前一次半刷新（20-25 ms）显示，声音也稍有提前。帧不均匀时（2x、繁重场景）可能出现队列本可掩盖的轻微卡顿，在 RG DS Plus 上更明显。
+settings		The buttons that do something in a DS game in SuperDrastic: its menu, quitting, swapping the screens, save states, and L2, R2, L3 and R3 as Buttons has them.	SuperDrastic 的 DS 游戏中有功能的按键：菜单、退出、交换屏幕、即时存档，以及按“按键”页设置的 L2、R2、L3、R3。
+settings		DraStic's buttons back to Banana's, for a button setup gone wrong in DraStic's menu: the pad as printed, F the menu, and L2, R2, L3 and R3 as Nintendo DS > Buttons has them. (HOME always opens the menu.) Press A twice.	将 DraStic 的按键恢复为 Banana 默认值，用于修正在 DraStic 菜单中设错的按键：十字键等按印刷标示，F 打开菜单，L2、R2、L3、R3 按「Nintendo DS > 按键」的设置。（HOME 始终打开菜单。）按 A 两次。
+settings		What runs the systems other than the DS, N64 and PlayStation. BananaFront: BananaOS's own, lighter on the battery and quicker to start, with the same saves, states and settings as RetroArch. Auto: BananaFront for the systems tested on it, RetroArch for the rest. RetroArch: always RetroArch (its own menu, its Core Downloader).	DS、N64、PlayStation 以外的系统用什么运行。BananaFront：BananaOS 自带的前端，更省电、启动更快，存档、即时存档和设置与 RetroArch 相同。自动：已测试的系统用 BananaFront，其余用 RetroArch。RetroArch：始终用 RetroArch（自带菜单和核心下载器）。
+settings		The other screen while a game plays: the game panel (achievements and tiles to save, load, open RetroArch's menu, fast forward and quit), when it dims or turns off, and the Pokémon and game companions.	游戏运行时的另一块屏幕：游戏屏（成就，以及保存、读取、打开 RetroArch 菜单、快进和退出的磁贴）、何时调暗或关闭，以及宝可梦与游戏伴侣。
+settings		While a game plays on one screen, the other shows its RetroAchievements and tiles to save, load, open RetroArch's menu, fast forward and quit (by touch when they are on the bottom screen). Off: the other screen stays dark. A Commodore 64 or ZX Spectrum game's tiles also have Keys: the panel becomes a touch keyboard (a virtual USB keyboard the emulator reads), which needs the panel on the bottom screen — put the game on the top.	游戏在一块屏幕运行时，另一块显示其 RetroAchievements 以及保存、读取、打开 RetroArch 菜单、快进和退出的磁贴（位于下屏时可触摸操作）。关：另一块屏幕保持黑屏。Commodore 64 或 ZX Spectrum 游戏的磁贴还有“按键”：游戏屏变为触摸键盘（模拟器读取的虚拟 USB 键盘），需要游戏屏位于下屏，请把游戏放在上屏。
+settings		On: the Pokémon companion shows the same pages as the DS one: battle, party, team score, what to catch here, a guide, the map, the Pokédex and a journey log. In Ruby, Sapphire, Emerald, FireRed and LeafGreen and the ROM hacks Glazed, Gaia, Heart & Soul, Lazarus, Seaglass and SoulGold. Off: the simpler party and battle views. Needs the Pokémon companion on.	开：宝可梦伴侣显示与 DS 版相同的页面：对战、队伍、队伍评分、此处可捕捉的宝可梦、攻略、地图、图鉴和旅程日志。支持 红宝石、蓝宝石、绿宝石、火红、叶绿，以及改版 Glazed、Gaia、Heart & Soul、Lazarus、Seaglass、SoulGold。关：更简单的队伍和对战视图。需开启宝可梦伴侣。
+settings		For a Nuzlocke-style run: the companion keeps your first encounter in each area and the Pokémon you lost, as the DS one does (Here and Log pages). Needs Detailed Pokémon pages on.	适用于 Nuzlocke 规则玩法：伴侣像 DS 版一样记录你在每个区域的首次遭遇和失去的宝可梦（“此处”与“日志”页）。需开启详细宝可梦页面。
+settings		Each system's emulator (RetroArch core), for the systems that have more than one: the first is BananaOS's own. Cores downloaded with RetroArch's Core Downloader (its Online Updater) are listed too.	有多个模拟器的系统各用哪个（RetroArch 核心）：第一个是 BananaOS 自带的。通过 RetroArch 的核心下载器（其“在线更新”）下载的核心也会列出。
+settings		Each system's own buttons: what L2, R2, L3 and R3 do alone in its games (the game's own button, or fast-forward, save or load a state, RetroArch's menu, pause, a screenshot, nothing), and A/B and X/Y swapped or not. F + R saves and F + L loads a state, as on the DS.	各系统的按键：在其游戏中单独按 L2、R2、L3、R3 的功能（游戏原本按键、快进、保存或读取即时存档、RetroArch 菜单、暂停、截图或无），以及是否交换 A/B 和 X/Y。与 DS 相同，F + R 保存，F + L 读取即时存档。
+settings		Controllers, headphones and speakers: Bluetooth on or off, the devices paired and around, and how the sound plays on headphones.	手柄、耳机和扬声器：蓝牙开关、已配对和周围的设备，以及耳机的声音播放方式。
+settings		A new version of Banana: checking for it, downloading and installing it, test versions, a daily check, and going back to the version before.	Banana 新版本：检查、下载与安装、测试版本、每日检查，以及回到之前的版本。
+settings		The buttons that do something everywhere and in the menu. Each DS emulator's own: Nintendo DS > SuperDrastic > Hotkeys and BananaDS > Hotkeys.	在各处和菜单中都有功能的按键。各 DS 模拟器的单独设置：Nintendo DS > SuperDrastic > 热键，以及 BananaDS > 热键。
+settings		Records what the handheld does: buttons, touches, the lid, the screens, sleep, the battery and Wi-Fi, in banana/logs/sessions on the card, even after a restart. Hold Select for 2 seconds to mark a moment (the light blinks twice).	记录掌机的操作：按键、触摸、翻盖、屏幕、休眠、电池和 Wi-Fi，保存在卡上的 banana/logs/sessions，重启后仍保留。按住 Select 2 秒可标记时刻（指示灯闪两下）。
+settings		On: the A button presses the DS's B and B its A, X its Y and Y its X, in both emulators: for hands used to the other layout. L2, R2, L3 and R3 keep their jobs; F + a button and the emulators' menus are as printed.	开：两个模拟器中 A 键对应 DS 的 B，B 对应 A，X 对应 Y，Y 对应 X，适合习惯另一种布局的玩家。L2、R2、L3、R3 功能不变；F + 按键和模拟器菜单仍按印刷标示。
+settings		L2, R2, L3 and R3 back to Banana's: L2 swaps the screens, R2 fast-forwards, L3 blows on the mic, R3 does nothing; A, B, X and Y as printed. Press A twice.	将 L2、R2、L3、R3 恢复为 Banana 默认值：L2 交换屏幕，R2 快进，L3 对麦克风吹气，R3 无功能；A、B、X、Y 按印刷标示。按 A 两次。
+settings		On: A and B swap places, and X and Y, in this system's games and in RetroArch's own menu while one runs: for hands used to the other layout. F + a button stays as printed.	开：在此系统的游戏中以及游戏运行时的 RetroArch 菜单中，交换 A 和 B、X 和 Y，适合习惯另一种布局的玩家。F + 按键仍按印刷标示。
+settings		The handheld sleeps, as with a press of the power button; a game running is paused. Press the power button to wake it. Press A twice.	掌机进入休眠，如同按下电源键；运行中的游戏暂停。按电源键唤醒。按 A 两次。
+settings		All: every game of the systems above comes to the card. Chosen: only the games ticked in Choose games (a game unticked later stays on the card until you delete it).	全部：上述系统的所有游戏都下载到卡上。已选：仅“选择游戏”中勾选的游戏（之后取消勾选的游戏会留在卡上，直到你删除）。
+settings		The server's games, a system at a time: A ticks a game to sync, X ticks or unticks all of the system's. With Games to sync on Chosen, only the ticked ones come to the card.	服务器上的游戏，按系统显示：按 A 勾选要同步的游戏，按 X 勾选或取消该系统的全部。“要同步的游戏”为“已选”时，只有勾选的游戏下载到卡上。
+settings		On: an https server's certificate is checked, as a browser does. Off: for a server with a certificate of its own making (a name on the LAN, no CA for it). Leave it On on a network you don't trust.	开：像浏览器一样校验 https 服务器的证书。关：用于自制证书的服务器（局域网名称，没有对应的 CA）。在不信任的网络上请保持开启。
+settings		The card on the network: \\{address}\banana in Windows' File Explorer, smb://{address}/banana on a Mac (Finder, Go, Connect to Server). {getConfValue}	通过网络访问存储卡：Windows 文件资源管理器中输入 \\{address}\banana，Mac 上用 smb://{address}/banana（访达 > 前往 > 连接服务器）。{getConfValue}
+settings		{percent}% · {done} of {total} MB	{percent}% · {done} / {total} MB
+settings		This release of the game isn't one the companion knows.	伴侣不支持此游戏版本。
+settings		Learns	习得
+settings		Lv {nlv}	Lv {nlv}
+settings		Moves	招式
+settings		Stats	能力
+settings		Nothing to see until it hatches.	孵化前无法查看。
+settings		Nature	性格
+settings		Ability	特性
+settings		Item	道具
+settings		Friendship	亲密度
+settings		Attack	攻击
+settings		Defense	防御
+settings		Sp. Atk	特攻
+settings		Sp. Def	特防
+settings		Speed	速度
+settings		EVs {evTotal}/510	努力值 {evTotal}/510
+settings		EV	努力值
+settings		IV	个体值
+settings		Switch to	换上
+settings		rock smash	碎岩
+settings		old rod	破旧钓竿
+settings		good rod	好钓竿
+settings		super rod	厉害钓竿
+settings		Where	出现地点
+settings		%s  ·  Lv %d  ·  %d%%	%s  ·  Lv %d  ·  %d%%
+settings		%s  ·  Lv %d-%d  ·  %d%%	%s  ·  Lv %d-%d  ·  %d%%
+settings		takes {takes}	需要 {takes}
+settings		Old Rod	破旧钓竿
+settings		Good Rod	好钓竿
+settings		Super Rod	厉害钓竿
+settings		A types the key, B deletes, X capitals, L symbols, Y a space, START renames it, SELECT leaves it as it was. Or tap the keys. Not in a name: \ / : * ? " < > |.	A 输入字符，B 删除，X 大写，L 符号，Y 空格，START 重命名，SELECT 保持原名。也可点按键盘。名称不能包含：\ / : * ? " < > |。
+settings		A types the key, B deletes, X capitals, L symbols, Y a space, START makes the folder, SELECT cancels. Or tap the keys. Not in a name: \ / : * ? " < > |.	A 输入字符，B 删除，X 大写，L 符号，Y 空格，START 创建文件夹，SELECT 取消。也可点按键盘。名称不能包含：\ / : * ? " < > |。
+settings		{free} free of {total}	可用 {free}，共 {total}
+settings		{dir}copy, move, rename, delete, unpack, a new folder. B goes up.{clipNote}	{dir}复制、移动、重命名、删除、解压、新建文件夹。B 返回上一级。{clipNote}
+settings		{lead} the folder shown ({dir}), X makes a new one in it. B goes up; from the cards, back to the download as it was.	{lead}当前文件夹（{dir}），按 X 在其中新建文件夹。B 返回上一级；在存储卡列表按 B 返回下载界面。
+settings		Not {what}: the card's own folder stays where it is.	{what} 除外：存储卡自带的文件夹须留在原处。
+settings		{title}'s key changed: it isn't the server it was ({old} before, {new} now). If it wasn't reinstalled, someone may be in between. Press A again to trust the new key.	{title} 的密钥已变更：与之前的服务器不一致（原 {old}，现 {new}）。如果并未重装服务器，可能有人在中间拦截。再按一次 A 信任新密钥。
+settings		{n} files of {total} are there already: skip them, replace them or keep both, then Download.	{total} 个文件中有 {n} 个已存在：请选择跳过、覆盖或两者均保留，然后下载。
+settings		Unpacking it takes {need} of memory, and {free} is free: it may fail. Press A again to try anyway.	解压需要 {need} 内存，当前可用 {free}，可能会失败。再按一次 A 仍要尝试。
+settings		Not enough room on {label}: {need} needed, {free} free.	{label} 空间不足：需要 {need}，可用 {free}。
+settings		{done} of {total} files	{done}/{total} 个文件
+settings		Not {what}: the card's own folders stay where they are.	{what} 除外：存储卡自带的文件夹须留在原处。
+settings		1 file of {total} is there already: skip them, replace them or keep both, then Download.	{total} 个文件中有 1 个已存在：请选择跳过、覆盖或两者均保留，然后下载。
+bananads		or press F / HOME	或按 F / HOME
+bananads		or the menu button	或按菜单键
+bananads		put dsi_bios9.bin + dsi_bios7.bin in {dir}	请将 dsi_bios9.bin + dsi_bios7.bin 放入 {dir}
+bananads		or press F	或按 F
+bananads		Keep the shape	保持比例
+bananads		Whole numbers	整数倍缩放
+bananads		Fill the screen	填满屏幕
+bananads		Unknown game	未知游戏
+bananads		Login failed: %s	登录失败：%s
+menu		Last played: {sys.resumeTitle}	上次游玩：{sys.resumeTitle}
+settings		In a DS game, in both emulators. Swap screens: as F + SELECT. Fast-forward: on, and off again. Blow on the mic: the game hears a blow while it is held, the microphone on or off. Save and load state: as F + R and F + L. F + a button and HOME keep their own (the Hotkeys page). (The RG DS Plus has no R3.)	在两个 DS 模拟器的游戏中生效。交换屏幕：同 F + SELECT。快进：按一下开启，再按关闭。对麦克风吹气：按住时游戏会听到吹气声（无论麦克风开关）。保存和读取即时存档：同 F + R 和 F + L。F 组合键与 HOME 保持原有功能（见热键页）。（RG DS Plus 没有 R3。）
+settings		Alone, in this system's games. Game's own: the game's button. Fast-forward: on, and off again (as F + R2). Save and load state: the current slot (as F + R and F + L). Menu: RetroArch's (as F + X). With F held, the button is RetroArch's hotkey. (The RG DS Plus has no R3.)	在本系统游戏中单独按下时生效。游戏原本：游戏自身的按键。快进：按一下开启，再按关闭（同 F + R2）。保存和读取即时存档：当前槽位（同 F + R 和 F + L）。菜单：RetroArch 菜单（同 F + X）。按住 F 时，该键为 RetroArch 热键。（RG DS Plus 没有 R3。）
+settings		In a DS game, in both emulators, as Nintendo DS > Buttons has it now; that page gives it another job. (The RG DS Plus has no R3.)	在两个 DS 模拟器的游戏中，按「Nintendo DS > 按键」的当前设置生效；可在该页面指定其他功能。（RG DS Plus 没有 R3。）
+settings		A new version, from GitHub or a package on the card. It runs from the next restart.	来自 GitHub 或卡上更新包的新版本。下次重启后运行。
+settings		Upscaling sharpness	超分锐度
+settings		How sharp SGSR upscaling keeps the picture. It only matters when Screen upscaling is SGSR. Applies on the next launch.	SGSR 超分保留画面的锐利程度。仅当画面超分设为 SGSR 时有效。下次启动时生效。
+settings		30 fps pacing	30 帧节奏
+settings		For games that run at 30 fps. Auto limits drawing when that helps smoothness. Always half always draws every other frame, which is wrong for 60 fps games. Applies on the next launch.	用于 30 帧运行的游戏。自动：仅在有助于流畅时限制绘制。始终减半：总是隔帧绘制，不适合 60 帧游戏。下次启动时生效。
+settings		Always half	始终减半
+settings		FPS display	FPS 显示
+settings		Shows the game's frame rate while playing. Applies on the next launch.	游戏时显示帧率。下次启动时生效。
+settings		Shader cache size	着色器缓存上限
+settings		Space on the card for the graphics driver's stored shaders, shared by all 3DS games. A bigger limit keeps more of them. The emulator's per-game shader files are not limited by this. Applies on the next launch.	卡上用于保存图形驱动着色器的空间，所有 3DS 游戏共用。上限越大，保留得越多。模拟器按游戏保存的着色器文件不受此限制。下次启动时生效。
+settings		Delete shader cache	删除着色器缓存
+settings		Deletes the stored shaders of all 3DS games. Saves are not touched. Games stutter again the first time each scene is seen. Press A twice.	删除所有 3DS 游戏已保存的着色器。不影响存档。删除后每个场景首次出现时会再次卡顿。按 A 两次。
+settings		Shader cache deleted.	着色器缓存已删除。
+settings		Couldn't delete the shader cache.	无法删除着色器缓存。
+settings		More 3DS settings	更多 3DS 设置
+settings		System, input and texture settings for 3DS games in Peel.	Peel 中 3DS 游戏的系统、输入和纹理设置。
+settings		System region	系统区域
+settings		The emulated 3DS system region. Applies on the next launch.	模拟 3DS 的系统区域。下次启动时生效。
+settings		Japan	日本
+settings		USA	美国
+settings		Europe	欧洲
+settings		Australia	澳大利亚
+settings		China	中国
+settings		Korea	韩国
+settings		Taiwan	台湾
+settings		3DS model	3DS 机型
+settings		Which 3DS model is emulated. Original 3DS may break games that need a New 3DS. Applies on the next launch.	模拟哪种 3DS 机型。选旧版 3DS 时，需要 New 3DS 的游戏可能出错。下次启动时生效。
+settings		New 3DS	New 3DS
+settings		Original 3DS	旧版 3DS
+settings		Emulated CPU speed	模拟 CPU 速度
+settings		The speed of the emulated 3DS processor, not the handheld's clock. Values other than 100% can cause glitches or crashes. Applies on the next launch.	模拟 3DS 处理器的速度，而非掌机的频率。非 100% 的数值可能导致画面错误或崩溃。下次启动时生效。
+settings		Texture sampling	纹理过滤
+settings		How the emulated 3DS reads textures: the game's own choice, sharp nearest pixels, or smooth linear filtering. Applies on the next launch.	模拟 3DS 读取纹理的方式：按游戏设定、清晰的最近邻采样，或平滑的线性过滤。下次启动时生效。
+settings		Nearest (sharp pixels)	最近邻（清晰像素）
+settings		Linear (smooth)	线性（平滑）
+settings		Right stick	右摇杆
+settings		What the handheld's right stick does in 3DS games. Applies on the next launch.	掌机右摇杆在 3DS 游戏中的功能。下次启动时生效。
+settings		C-Stick and touch pointer	C 摇杆和触摸指针
+settings		Touch pointer	触摸指针
+settings		C-Stick	C 摇杆
+settings		Right stick dead zone	右摇杆死区
+settings		How far the right stick can move before the game sees it. Applies on the next launch.	右摇杆移动多远游戏才会响应。下次启动时生效。
+settings		What games hear from the microphone. The handheld's real microphone is not used. Applies on the next launch.	游戏从麦克风听到的声音。不使用掌机的实体麦克风。下次启动时生效。
+settings		Noise (for blow-into-mic parts)	噪音（用于对麦克风吹气环节）
+settings		A 3DS game is running.	有 3DS 游戏正在运行。
+settings		First-visit freezes	首次进入卡顿
+settings		A scene seen for the first time needs new shaders. Wait: the game pauses until they are built (up to several seconds, nothing is missing). Skip some drawing: a big draw may be left out for up to 40 ms per frame while its shader builds, so the pause is much shorter, but the screen can flash black for a moment and objects can appear late. Applies on the next launch.	首次看到的场景需要新着色器。等待：游戏暂停直到编译完成（最长数秒，画面无缺失）。跳过部分绘制：着色器编译期间，较大的绘制可能被略过（每帧最多 40 ms），停顿短得多，但画面可能短暂黑屏，物体可能延迟出现。下次启动时生效。
+settings		Wait	等待
+settings		Skip some drawing	跳过部分绘制
+settings		Precise multiplication	精确乘法
+settings		This game's precise multiplication	本游戏的精确乘法
+settings		On follows the 3DS's exact rules for multiplying numbers in vertex shaders. Off is faster in heavy scenes (a few percent more speed in some games) but can distort a picture in a game that relies on the exact rules. A game page can set this for one game. Switching it builds the shaders again, so the first visit to each scene pauses once more. Applies on the next launch.	开：顶点着色器中的乘法遵循 3DS 的精确规则。关：繁重场景更快（部分游戏快几个百分点），但依赖精确规则的游戏画面可能异常。可在游戏页面为单个游戏设置。切换后会重新编译着色器，每个场景首次进入时会再停顿一次。下次启动时生效。
+settings		For this game only. Off skips the 3DS's exact rules for multiplying in vertex shaders: faster in heavy scenes, but a picture can distort in a game that needs them. As in Settings follows Settings > Nintendo 3DS > Precise multiplication. The first visit to each scene pauses once while its shaders are built again. Applies on the next launch.	仅对本游戏生效。关：顶点着色器的乘法跳过 3DS 的精确规则，繁重场景更快，但需要该规则的游戏画面可能异常。“与设置相同”即按照 设置 > Nintendo 3DS > 精确乘法。着色器重新编译期间，每个场景首次进入时会停顿一次。下次启动时生效。
+settings		As in Settings	与设置相同
+settings		Reset options	重置选项
+settings		Parental controls	家长控制
+settings		Daily play time	每日游玩时间

@@ -1,0 +1,318 @@
+--- a/peel/peel.c
++++ b/peel/peel.c
+@@ -380,6 +380,22 @@
+         if (s == 0) { flip_ts = sec + usec * 1e-6; flips++; if (queued_t0) { lat_sum += flip_ts - queued_t0; lat_n++; queued_t0 = 0; } }
+     }
+ }
++// The plane rectangles that show the game frame on panel s (screen fit applied). Also used to come back from the menu.
++static void game_rects(drmModeAtomicReq *r, int s) {
++    struct screen *c = &scr[s];
++    int sx, sy, sw, sh, dx, dy, dw, dh;
++    screen_rect(s, &sx, &sy, &sw, &sh); panel_rect(s, &dx, &dy, &dw, &dh);
++    if (s == 0) { int cut = top_cut(fit_mode); sx += cut; sw -= 2 * cut; }
++    // 코어는 아래가 원점(GL)으로 그리므로 버퍼 안에서는 위아래가 뒤집혀 있다: 자를 곳을 뒤집어 잡고, 플레인이 다시 뒤집는다
++    int my = FH - (sy + sh);
++    drmModeAtomicAddProperty(r, c->plane, c->p_crtc, c->crtc);
++    drmModeAtomicAddProperty(r, c->plane, c->p_sx, (uint64_t)sx << 16); drmModeAtomicAddProperty(r, c->plane, c->p_sy, (uint64_t)my << 16);
++    drmModeAtomicAddProperty(r, c->plane, c->p_sw, (uint64_t)sw << 16); drmModeAtomicAddProperty(r, c->plane, c->p_sh, (uint64_t)sh << 16);
++    drmModeAtomicAddProperty(r, c->plane, c->p_cx, dx); drmModeAtomicAddProperty(r, c->plane, c->p_cy, dy);
++    drmModeAtomicAddProperty(r, c->plane, c->p_cw, dw); drmModeAtomicAddProperty(r, c->plane, c->p_ch, dh);
++    drmModeAtomicAddProperty(r, c->plane, c->p_rot, c->rot_0 | c->rot_reflect_y);
++    if (!modeset_done) say("%s: 버퍼 (%d,%d %dx%d) -> 패널 (%d,%d %dx%d)", c->name, sx, my, sw, sh, dx, dy, dw, dh);
++}
+ // 코어 버퍼 b 를 두 패널에 올린다. 0 = 됨. (mx 를 쥔 채 부른다)
+ static int present(int b) {
+     drmModeAtomicReq *r = drmModeAtomicAlloc();
+@@ -393,20 +409,7 @@
+             drmModeAtomicAddProperty(r, c->crtc, c->c_active, 1);
+         }
+         drmModeAtomicAddProperty(r, c->plane, c->p_fb, bufs[b].fb);
+-        if (need_rects) {
+-            int sx, sy, sw, sh, dx, dy, dw, dh;
+-            screen_rect(s, &sx, &sy, &sw, &sh); panel_rect(s, &dx, &dy, &dw, &dh);
+-            if (s == 0) { int cut = top_cut(fit_mode); sx += cut; sw -= 2 * cut; }
+-            // 코어는 아래가 원점(GL)으로 그리므로 버퍼 안에서는 위아래가 뒤집혀 있다: 자를 곳을 뒤집어 잡고, 플레인이 다시 뒤집는다
+-            int my = FH - (sy + sh);
+-            drmModeAtomicAddProperty(r, c->plane, c->p_crtc, c->crtc);
+-            drmModeAtomicAddProperty(r, c->plane, c->p_sx, (uint64_t)sx << 16); drmModeAtomicAddProperty(r, c->plane, c->p_sy, (uint64_t)my << 16);
+-            drmModeAtomicAddProperty(r, c->plane, c->p_sw, (uint64_t)sw << 16); drmModeAtomicAddProperty(r, c->plane, c->p_sh, (uint64_t)sh << 16);
+-            drmModeAtomicAddProperty(r, c->plane, c->p_cx, dx); drmModeAtomicAddProperty(r, c->plane, c->p_cy, dy);
+-            drmModeAtomicAddProperty(r, c->plane, c->p_cw, dw); drmModeAtomicAddProperty(r, c->plane, c->p_ch, dh);
+-            drmModeAtomicAddProperty(r, c->plane, c->p_rot, c->rot_0 | c->rot_reflect_y);
+-            if (!modeset_done) say("%s: 버퍼 (%d,%d %dx%d) -> 패널 (%d,%d %dx%d)", c->name, sx, my, sw, sh, dx, dy, dw, dh);
+-        }
++        if (need_rects) game_rects(r, s);
+     }
+     double t = now();
+     int e = drmModeAtomicCommit(drm_fd, r, flags, NULL);
+@@ -649,7 +652,8 @@
+     }
+     if (d) closedir(d);
+ }
+-static void set_bit(int b, int v) { if (v) pad |= 1u << b; else pad &= ~(1u << b); }
++static uint16_t pad_hit; static int t_tap;   // presses / touch-downs seen since the menu last looked (a tap during a redraw must not vanish)
++static void set_bit(int b, int v) { if (v) { pad |= 1u << b; pad_hit |= 1u << b; } else pad &= ~(1u << b); }
+ static void input_poll(void) {
+     struct input_event ev[32];
+     for (int k = 0; k < n_pad; k++) {
+@@ -681,8 +685,8 @@
+                         double mid = (st_rng[a].min + st_rng[a].max) / 2.0, half = (st_rng[a].max - st_rng[a].min) / 2.0;
+                         double v = (ev[i].value - mid) / half; v = v < -1 ? -1 : v > 1 ? 1 : v;
+                         stick[a] = (int16_t)(v * 32767);
+-                    } else if (ev[i].code == ABS_HAT0X) hat_x = ev[i].value;
+-                    else if (ev[i].code == ABS_HAT0Y) hat_y = ev[i].value;
++                    } else if (ev[i].code == ABS_HAT0X) { hat_x = ev[i].value; if (hat_x) pad_hit |= 1u << (hat_x < 0 ? 6 : 7); }
++                    else if (ev[i].code == ABS_HAT0Y) { hat_y = ev[i].value; if (hat_y) pad_hit |= 1u << (hat_y < 0 ? 4 : 5); }
+                 }
+             }
+     }
+@@ -693,7 +697,7 @@
+                 if (ev[i].type != EV_ABS) continue;
+                 if (ev[i].code == ABS_MT_SLOT) t_slot = ev[i].value;
+                 else if (t_slot != 0) continue;                    // 첫 손가락만
+-                else if (ev[i].code == ABS_MT_TRACKING_ID) t_down = ev[i].value >= 0;
++                else if (ev[i].code == ABS_MT_TRACKING_ID) { t_down = ev[i].value >= 0; if (t_down) t_tap = 1; }
+                 else if (ev[i].code == ABS_MT_POSITION_X) t_x = ev[i].value;
+                 else if (ev[i].code == ABS_MT_POSITION_Y) t_y = ev[i].value;
+             }
+@@ -962,17 +966,19 @@
+ // 그림은 CPU 로 작은 버퍼(게임 프레임과 같은 크기 한 장) 하나에 그리고, 두 패널의 플레인이 게임 그림 대신 그 버퍼를 보여 준다.
+ // 메뉴를 닫으면 버퍼를 돌려준다 (평소 메모리 0).
+ #include "font.h"
++#include "pmenu.h"
+ static uint32_t *m_px; static uint32_t m_handle, m_fb; static size_t m_size; static int m_pitch;
+-static int m_make(void) {
+-    struct drm_mode_create_dumb c = {.width = FW, .height = FH, .bpp = 32};
++static int m_make_wh(int w, int h) {
++    struct drm_mode_create_dumb c = {.width = w, .height = h, .bpp = 32};
+     if (drmIoctl(drm_fd, DRM_IOCTL_MODE_CREATE_DUMB, &c)) return -1;
+     m_handle = c.handle; m_size = c.size; m_pitch = c.pitch / 4;
+     uint32_t hd[4] = {c.handle}, st[4] = {c.pitch}, of[4] = {0};
+     struct drm_mode_map_dumb mp = {.handle = c.handle};
+-    if (drmModeAddFB2(drm_fd, FW, FH, DRM_FORMAT_XRGB8888, hd, st, of, &m_fb, 0) || drmIoctl(drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &mp)) return -1;
++    if (drmModeAddFB2(drm_fd, w, h, DRM_FORMAT_XRGB8888, hd, st, of, &m_fb, 0) || drmIoctl(drm_fd, DRM_IOCTL_MODE_MAP_DUMB, &mp)) return -1;
+     m_px = mmap(NULL, m_size, PROT_READ | PROT_WRITE, MAP_SHARED, drm_fd, mp.offset);
+     return m_px == MAP_FAILED ? -1 : 0;
+ }
++static int m_make(void) { return m_make_wh(FW, FH); }
+ static void m_free(void) {
+     if (m_px && m_px != MAP_FAILED) munmap(m_px, m_size);
+     if (m_fb) drmModeRmFB(drm_fd, m_fb);
+@@ -1039,16 +1045,62 @@
+     if (e) say("메뉴 commit 실패: %s", strerror(-e));
+     drmModeAtomicFree(r);
+ }
++// The panel-sized menu buffer (PW x 2*PH, top panel above the bottom one) on both planes, unscaled and not flipped.
++static int commit_menu_hires(uint32_t fb) {
++    drmModeAtomicReq *r = drmModeAtomicAlloc();
++    for (int s = 0; s < 2; s++) {
++        struct screen *c = &scr[s];
++        drmModeAtomicAddProperty(r, c->plane, c->p_fb, fb); drmModeAtomicAddProperty(r, c->plane, c->p_crtc, c->crtc);
++        drmModeAtomicAddProperty(r, c->plane, c->p_sx, 0); drmModeAtomicAddProperty(r, c->plane, c->p_sy, (uint64_t)(s * PH) << 16);
++        drmModeAtomicAddProperty(r, c->plane, c->p_sw, (uint64_t)PW << 16); drmModeAtomicAddProperty(r, c->plane, c->p_sh, (uint64_t)PH << 16);
++        drmModeAtomicAddProperty(r, c->plane, c->p_cx, 0); drmModeAtomicAddProperty(r, c->plane, c->p_cy, 0);
++        drmModeAtomicAddProperty(r, c->plane, c->p_cw, PW); drmModeAtomicAddProperty(r, c->plane, c->p_ch, PH);
++        if (c->p_rot && c->rot_0) drmModeAtomicAddProperty(r, c->plane, c->p_rot, c->rot_0);
++    }
++    int e = drmModeAtomicCommit(drm_fd, r, 0, NULL);
++    if (e) say("menu (panel size) commit failed: %s", strerror(-e));
++    drmModeAtomicFree(r);
++    return e;
++}
++// Back to the game frame b with its own rectangles.
++static void commit_game(int b) {
++    drmModeAtomicReq *r = drmModeAtomicAlloc();
++    for (int s = 0; s < 2; s++) { drmModeAtomicAddProperty(r, scr[s].plane, scr[s].p_fb, bufs[b].fb); game_rects(r, s); }
++    int e = drmModeAtomicCommit(drm_fd, r, 0, NULL);
++    if (e) say("game commit after menu failed: %s", strerror(-e));
++    drmModeAtomicFree(r);
++}
++static int battery_pct(void) {
++    static const char *n[] = {"battery", "BAT0", "BAT1", "rk817-battery", "cw2015-battery"};
++    for (unsigned i = 0; i < sizeof n / sizeof n[0]; i++) {
++        char p[96]; int v = -1; snprintf(p, sizeof p, "/sys/class/power_supply/%s/capacity", n[i]);
++        FILE *f = fopen(p, "r"); if (!f) continue;
++        if (fscanf(f, "%d", &v) != 1) v = -1;
++        fclose(f); if (v >= 0) return v;
++    }
++    return -1;
++}
+ enum { M_RESUME, M_VOL, M_BRIGHT, M_FIT, M_FPS, M_FF, M_QUIT, M_N };
+ static void menu_run(void) {
+     const int korean = !strcmp(envs("PEEL_MENU_LANGUAGE", "en"), "ko");
++    const char *ml = envs("PEEL_MENU_LANGUAGE", "en");
++    const int lang = korean ? 1 : !strcmp(ml, "zh-cn") ? 2 : !strcmp(ml, "zh-hant") ? 3 : 0;   // the classic menu has Korean and English only
+     // 화면 스레드가 올리던 것이 끝나기를 기다린다
+     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts); ts.tv_sec += 1;
+     pthread_mutex_lock(&mx);
+     while (b_ready >= 0 || pending > 0) if (pthread_cond_timedwait(&cv, &mx, &ts)) break;
+     int src = b_front; b_ready = -1;
+     pthread_mutex_unlock(&mx);
+-    if (pending > 0 || src < 0 || m_make()) { say("메뉴를 못 엶"); m_free(); return; }
++    if (pending > 0 || src < 0) { say("메뉴를 못 엶"); return; }
++    // The PeeledOS-style menu at panel resolution; the old 16-pixel menu if the fonts, the buffer or the plane setup fail
++    // (or PEEL_MENU_STYLE=classic). Fonts and buffers exist only while the menu is open.
++    int hires = strcmp(envs("PEEL_MENU_STYLE", "os"), "classic") && PW > 0 && PH > 0 && !pm_fonts_open(envs("PEEL_MENU_FONTS", "/usr/share/banana"));
++    uint32_t *back = NULL, *backdrop = NULL;
++    if (hires) {
++        back = malloc((size_t)PW * 2 * PH * 4); backdrop = malloc((size_t)PW * 2 * PH * 4);
++        if (!back || !backdrop || m_make_wh(PW, 2 * PH)) { say("menu: no panel-size buffer, classic menu"); m_free(); pm_fonts_close(); free(back); free(backdrop); back = backdrop = NULL; hires = 0; }
++    }
++    if (!hires && m_make()) { say("메뉴를 못 엶"); m_free(); return; }
+     audio_pause(1);
+     // 배경: 지금 화면에 있는 게임 그림을 어둡게
+     unsigned char *bg = malloc((size_t)FW * FH * 4);
+@@ -1057,12 +1109,101 @@
+     uint16_t prev = pad_raw(); int ptouch = t_down;
+     int k = FW / 400 > 0 ? FW / 400 : 1;
+     int tx, ty, tw, th, bx, by, bw, bh; screen_rect(0, &tx, &ty, &tw, &th); screen_rect(1, &bx, &by, &bw, &bh);
++    uint32_t *thumb = NULL; enum { THW = 244, THH = 147 };
++    struct pm_view pv; memset(&pv, 0, sizeof pv);
++    double t_open = now();
++    if (hires) {
++        thumb = malloc((size_t)THW * THH * 4);
++        if (thumb && bg) pm_thumb_make(thumb, THW, THH, bg, FW, FH, tx, ty, tw, th);
++        pv.lang = lang; pv.n = M_N; pv.thumb = thumb && bg ? thumb : NULL; pv.thumb_w = THW; pv.thumb_h = THH;
++        const char *g = strrchr(game_path, '/'); g = g ? g + 1 : game_path;
++        snprintf(pv.title, sizeof pv.title, "%s", g);
++        char *dot = strrchr(pv.title, '.'); if (dot && dot != pv.title) *dot = 0;
++        for (char *q = pv.title; *q; q++) if (*q == '_') *q = ' ';
++        int mins = (int)((t_open - t_start) / 60);
++        if (mins < 60) snprintf(pv.sub, sizeof pv.sub, pm_pick(lang, "Playing for %d min", "이번 플레이 %d분", "本次游玩 %d 分钟", "本次遊玩 %d 分鐘"), mins);
++        else snprintf(pv.sub, sizeof pv.sub, pm_pick(lang, "Playing for %d h %d min", "이번 플레이 %d시간 %d분", "本次游玩 %d 小时 %d 分钟", "本次遊玩 %d 小時 %d 分鐘"), mins / 60, mins % 60);
++        pv.keys = pm_pick(lang, "F+START Quit · F+SELECT Screenshot · F+R2 Fast-forward · F+Y FPS", "F+START 끝내기 · F+SELECT 화면 저장 · F+R2 빨리 감기 · F+Y FPS",
++                          "F+START 退出 · F+SELECT 截图 · F+R2 快进 · F+Y FPS", "F+START 結束 · F+SELECT 截圖 · F+R2 快轉 · F+Y FPS");
++        static const char *lt[4][M_N] = {
++            {"Resume", "Volume", "Brightness", "Screen fit", "FPS counter", "Fast-forward", "Quit game"},
++            {"계속하기", "음량", "밝기", "화면 맞춤", "FPS 표시", "빨리 감기", "끝내기"},
++            {"继续游戏", "音量", "亮度", "画面比例", "FPS 显示", "快进", "退出游戏"},
++            {"繼續遊戲", "音量", "亮度", "畫面比例", "FPS 顯示", "快轉", "結束遊戲"}};
++        static const char *ht[4][M_N] = {
++          {"Back to the game. B or START also closes this menu.",
++           "The handheld's volume, in steps of 5%.",
++           "Both screens' brightness, in steps of 5%.",
++           "How the top screen fills its panel: Aspect keeps the shape, Stretch fills it, Crop trims the sides to fill it, Half-way is in between. F+L3 also cycles it.",
++           "Shows frames per second in the top left. F+Y also toggles it.",
++           "Runs the game as fast as it can. Sound may break up. F+R2 also toggles it.",
++           "Closes the game and goes back to the menu. Progress not saved in the game is lost. F+START also quits."},
++          {"게임으로 돌아갑니다. B나 START로도 메뉴를 닫을 수 있습니다.",
++           "본체 음량입니다. 좌우로 5%씩 바꿉니다.",
++           "두 화면의 밝기를 함께 5%씩 바꿉니다.",
++           "위 화면을 패널에 맞추는 방법입니다. 원본은 비율을 지키고, 늘리기는 가득 채우고, 자르기는 양옆을 조금 잘라 채우며, 절반은 그 중간입니다. F+L3으로도 바꿉니다.",
++           "왼쪽 위에 초당 프레임 수를 보여 줍니다. F+Y로도 켜고 끕니다.",
++           "게임을 할 수 있는 만큼 빠르게 돌립니다. 소리가 끊길 수 있습니다. F+R2로도 켜고 끕니다.",
++           "게임을 끝내고 메뉴로 돌아갑니다. 게임 안에서 저장하지 않은 진행은 사라집니다. F+START로도 끝냅니다."},
++          {"返回游戏。按 B 或 START 也可以关闭此菜单。",
++           "掌机音量，每次调整 5%。",
++           "同时调整两个屏幕的亮度，每次 5%。",
++           "上屏的显示方式：原始比例保持画面形状，拉伸填满屏幕，裁剪切掉两侧以填满，半裁剪介于两者之间。也可按 F+L3 切换。",
++           "在左上角显示帧率。也可按 F+Y 开关。",
++           "以尽可能快的速度运行游戏，声音可能断续。也可按 F+R2 开关。",
++           "结束游戏并返回主菜单。未在游戏内存档的进度会丢失。也可按 F+START 退出。"},
++          {"返回遊戲。按 B 或 START 也可以關閉此選單。",
++           "掌機音量，每次調整 5%。",
++           "同時調整兩個螢幕的亮度，每次 5%。",
++           "上螢幕的顯示方式：原始比例保持畫面形狀，拉伸填滿螢幕，裁切切掉兩側以填滿，半裁切介於兩者之間。也可按 F+L3 切換。",
++           "在左上角顯示影格率。也可按 F+Y 開關。",
++           "以盡可能快的速度執行遊戲，聲音可能斷續。也可按 F+R2 開關。",
++           "結束遊戲並返回主選單。未在遊戲內存檔的進度會遺失。也可按 F+START 結束。"}};
++        for (int i = 0; i < M_N; i++) { pv.label[i] = lt[lang][i]; pv.help[i] = ht[lang][i]; pv.stepper[i] = i != M_RESUME && i != M_QUIT; }
++    }
+     int rh = bh / M_N, ry0 = by + (bh - M_N * rh) / 2;       // 아래 화면: 줄 M_N 개
+     pthread_mutex_lock(&mx); int cut = top_cut(fit_shown); pthread_mutex_unlock(&mx);   // fit cannot change on screen while the menu is up
+     int hm = cut + 4 * k > 20 * k ? cut + 4 * k : 20 * k;    // side margin of the help box
+-    menu_req = 0;
++    menu_req = 0; pad_hit = 0; t_tap = 0;
+     say("메뉴 열림");
+     while (!done && !quit_req) {
++        if (redraw && hires) {
++            pv.sel = sel; pv.battery = battery_pct();
++            time_t tt = time(NULL); struct tm lt; localtime_r(&tt, &lt); strftime(pv.clock, sizeof pv.clock, "%H:%M", &lt);
++            const char *fit = fit_pick == FIT_STRETCH ? pm_pick(lang, "Stretch", "늘리기", "拉伸", "拉伸") : fit_pick == FIT_CROP ? pm_pick(lang, "Crop", "자르기", "裁剪", "裁切")
++                            : fit_pick == FIT_HALF ? pm_pick(lang, "Half-way", "절반", "半裁剪", "半裁切") : pm_pick(lang, "Aspect", "원본", "原始比例", "原始比例");
++            const char *on = pm_pick(lang, "On", "켬", "开", "開"), *off = pm_pick(lang, "Off", "끔", "关", "關");
++            if (vol >= 0) snprintf(pv.value[M_VOL], 48, "%d%%", vol); else snprintf(pv.value[M_VOL], 48, "-");
++            if (bri >= 0) snprintf(pv.value[M_BRIGHT], 48, "%d%%", bri); else snprintf(pv.value[M_BRIGHT], 48, "-");
++            snprintf(pv.value[M_FIT], 48, "%s", fit);
++            snprintf(pv.value[M_FPS], 48, "%s", fps_on ? on : off);
++            snprintf(pv.value[M_FF], 48, "%s", ff_on ? on : off);
++            if (!shown_once) {                                  // the blurred game does not change: made once
++                pm_bg(backdrop, PW, 0, PW, PH, bg, FW, FH, tx, ty, tw, th); pm_bg(backdrop, PW, PH, PW, PH, bg, FW, FH, bx, by, bw, bh);
++            }
++            double t_draw = now();
++            pm_draw(back, PW, PW, PH, backdrop, &pv);
++            for (int y = 0; y < 2 * PH; y++) memcpy(m_px + (size_t)y * m_pitch, back + (size_t)y * PW, (size_t)PW * 4);
++            if (shown_once) say("menu redrawn in %.0f ms", (now() - t_draw) * 1000);
++            if (!shown_once) {
++                if (commit_menu_hires(m_fb)) {                   // the planes refused: classic menu from here on
++                    m_free(); pm_fonts_close(); hires = 0;
++                    free(back); free(backdrop); back = backdrop = NULL;
++                    if (m_make()) { say("메뉴를 못 엶"); done = 1; continue; }
++                    redraw = 1; continue;
++                }
++                shown_once = 1; say("menu drawn at %dx%d in %.0f ms", PW, PH, (now() - t_open) * 1000);
++                input_poll(); pad_hit = 0; t_tap = 0; prev = pad_raw(); ptouch = t_down;   // input from before the menu was visible is dropped
++            }
++            const char *dump = getenv("PEEL_MENU_DUMP");                 // 시험용: 메뉴 그림을 PNG 로 (두 패널, 위가 위)
++            if (dump) {
++                unsigned char *t = malloc((size_t)PW * PH * 2 * 4);
++                for (int y = 0; t && y < 2 * PH; y++) for (int x = 0; x < PW; x++) { uint32_t v = back[(size_t)y * PW + x]; unsigned char *o = t + ((size_t)(2 * PH - 1 - y) * PW + x) * 4; o[0] = v >> 16; o[1] = v >> 8; o[2] = v; }
++                if (t) png_write(dump, t, PW, 2 * PH);
++                free(t);
++            }
++            redraw = 0;
++        }
+         if (redraw) {
+             for (int y = 0; y < FH; y++) { uint32_t *r = m_px + (size_t)y * m_pitch; const unsigned char *b = bg ? bg + (size_t)y * FW * 4 : NULL;
+                 for (int x = 0; x < FW; x++) r[x] = b ? (b[x * 4] / 4) << 16 | (b[x * 4 + 1] / 4) << 8 | (b[x * 4 + 2] / 4) : 0; }
+@@ -1086,7 +1227,7 @@
+                 m_rect(bx + 16 * k, y + 2 * k, bw - 32 * k, rh - 4 * k, i == sel ? 0xFFD21C : 0x303030);
+                 m_ctext(bx + bw / 2, y + (rh - 32 * k) / 2 + k, 2 * k, i == sel ? 0x101010 : 0xF0F0F0, t);
+             }
+-            if (!shown_once) { commit_fb(m_fb); shown_once = 1; }
++            if (!shown_once) { commit_fb(m_fb); shown_once = 1; input_poll(); pad_hit = 0; t_tap = 0; prev = pad_raw(); ptouch = t_down; }
+             const char *dump = getenv("PEEL_MENU_DUMP");                 // 시험용: 메뉴 그림을 PNG 로
+             if (dump) {
+                 unsigned char *t = malloc((size_t)FW * FH * 4);
+@@ -1102,18 +1243,25 @@
+         poll(pf_, np, 100);
+         input_poll();
+         if (stdin_on) stdin_poll();
+-        uint16_t now_ = pad_raw(), down = now_ & ~prev; prev = now_;
++        uint16_t now_ = pad_raw(), down = (uint16_t)((now_ & ~prev) | pad_hit); prev = now_; pad_hit = 0;
+         int act = 0, adj = 0;
+         if (menu_req) { menu_req = 0; done = 1; }
+         if (down & 1 << 4) { sel = (sel + M_N - 1) % M_N; redraw = 1; }
+         if (down & 1 << 5) { sel = (sel + 1) % M_N; redraw = 1; }
+         if (down & 1 << 6) adj = -1;
+         if (down & 1 << 7) adj = 1;
+-        if (down & 1 << 8) act = 1;                              // A
++        if ((down & 1 << 8) && !(down & 0xF0)) act = 1;          // A (not together with a move: the order is unknown)
+         if (down & (1 << 0 | 1 << 3)) done = 1;                  // B, START
+-        if (t_down && !ptouch) {
++        int tapped = t_tap || (t_down && !ptouch); t_tap = 0;
++        if (tapped) {
+             double fx, fy;
+-            if (touch_frame(&fx, &fy)) { int i = ((int)fy - ry0) / rh; if (fy >= ry0 && i < M_N) { sel = i; redraw = 1; if (i == M_VOL || i == M_BRIGHT || i == M_FIT || i == M_FPS || i == M_FF) adj = fx < bx + bw / 2 ? -1 : 1; else act = 1; } }
++            if (hires && touch_frame(&fx, &fy)) {
++                double ux = (fx - bx) * 640.0 / bw, uy = (fy - by) * 480.0 / bh; int side = 0, i = pm_hit(ux, uy, M_N, &side), f = pm_hit_foot(ux, uy);
++                if (i >= 0) { sel = i; redraw = 1; if (pv.stepper[i]) adj = side; else act = 1; }
++                else if (f == -2) done = 1;
++                else if (f == -3) act = 1;
++            }
++            else if (!hires && touch_frame(&fx, &fy)) { int i = ((int)fy - ry0) / rh; if (fy >= ry0 && i < M_N) { sel = i; redraw = 1; if (i == M_VOL || i == M_BRIGHT || i == M_FIT || i == M_FPS || i == M_FF) adj = fx < bx + bw / 2 ? -1 : 1; else act = 1; } }
+         }
+         ptouch = t_down;
+         if (act && sel == M_RESUME) done = 1;
+@@ -1125,8 +1273,9 @@
+         if (adj && sel == M_FPS) { fps_on = !fps_on; redraw = 1; }
+         if (adj && sel == M_FF) { ff_on = !ff_on; redraw = 1; }
+     }
+-    free(bg);
+-    if (!quit_req) { commit_fb(bufs[src].fb); audio_pause(0); }
++    free(bg); free(thumb); free(back); free(backdrop);
++    if (!quit_req) { if (hires) commit_game(src); else commit_fb(bufs[src].fb); audio_pause(0); }
++    if (hires) pm_fonts_close();
+     pthread_mutex_lock(&mx); scr[0].have_seq = scr[1].have_seq = 0; pthread_mutex_unlock(&mx);   // 멈춰 있던 동안은 놓친 주사로 세지 않는다
+     pad_block = 1;
+     m_free();

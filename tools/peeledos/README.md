@@ -37,14 +37,15 @@ Use the official RG DS Plus image and update archive from [BananaOS 0.7.0](https
 
 1. Run `make rgds-plus` in this checkout. Its update archive supplies the 0.7.0 kernel built with the PeeledOS zram fragment, device tree and matching modules.
 2. Build the menu from `ui/` for AArch64 with ALSA and the target libraries. When using the official root filesystem as the base, link the target libzstd statically with `ZSTD_LIBS=/path/to/arm64/libzstd.a`.
-3. Extract the [PeeledOS v8.4 update](https://github.com/ievy3/PeeledOS/releases/tag/v8.4) and unpack its `rootfs.squashfs` with `unsquashfs`. From its `/usr/lib/peel/`, copy `peel` and `azahar_libretro.so` to a runtime directory. Copy `/usr/share/licenses/peel/Azahar.txt` there as `LICENSE.txt`. Copy `/usr/lib/peel/mesa/.` into `mesa-stage/usr/lib/` with `cp -a` to preserve symlinks. The packager checks the r18 frontend, core and Gallium hashes against [the runtime manifest](peel-runtime.json).
+3. Extract [peel-8.6-runtime.tar.gz](https://github.com/ievy3/PeeledOS/releases/download/v8.6/peel-8.6-runtime.tar.gz). Copy `licenses/Azahar.txt` to `LICENSE.txt` in the extracted runtime directory. Copy `mesa/.` into `mesa-stage/usr/lib/` with `cp -a` to preserve symlinks. The packager checks the r20 frontend, core and Gallium hashes against [the runtime manifest](peel-runtime.json). See the [r20 build notes](v8.6/README.md) to build from source.
+
 4. Run the packager. It uses the base update for system services, Store content and system Mesa. The patched Mesa libraries are installed under `/usr/lib/peel/mesa/` for the Peel launcher.
 
 ```sh
 sudo bash tools/peeledos/package-rgds-plus.sh \
   /path/to/banana-rgds-plus.img.gz /path/to/banana-rgds-plus-0.7.0.update.tar \
   "output/rgds-plus/images/banana-rgds-plus-$(cat VERSION).update.tar" \
-  mesa-stage /path/to/peel-runtime /path/to/arm64/banana-ui output/rgds-plus/v8.5
+  mesa-stage /path/to/peel-8.6-runtime /path/to/arm64/banana-ui output/rgds-plus/v8.6
 ```
 
 The output directory contains the fresh-card image, the local update archive, `SHA256SUMS` and the board-specific OTA checksum file. The update includes the checked `boot-confirm` marker used by the 0.7.0 updater. See [Install](../../README.md#install) for the existing-card procedure.
