@@ -1,5 +1,12 @@
 # PeeledOS
 
+> [!IMPORTANT]
+> **Development ended on 12 December 2026.** PeeledOS v8.6 is the final firmware release. Future 3DS updates will ship through [Peel 3DS](https://github.com/ievy3/Peel-3DS). [Peel 3DS v0.1.1](https://github.com/ievy3/Peel-3DS/releases/tag/v0.1.1) installs as a standalone app on stock BananaOS 0.7.0. Existing PeeledOS builds, sources and documentation remain available here.
+>
+> **PeeledOS 개발을 종료했습니다.** 마지막 펌웨어는 v8.6입니다. 앞으로 3DS 기능은 [Peel 3DS 독립 앱](https://github.com/ievy3/Peel-3DS/blob/main/README.ko.md)에서 업데이트합니다.
+
+## Last firmware release
+
 **PeeledOS v8.6 · BananaOS 0.7.0 · Peel r20** is available as a pre-release for the **Anbernic RG DS Plus**. PeeledOS includes custom boot animations, a Korean menu option and the dual-screen Peel frontend for Nintendo 3DS games. [Release notes and downloads](https://github.com/ievy3/PeeledOS/releases/tag/v8.6)
 
 [What's new](#whats-new) · [Install](#install) · [In-game shortcuts](#in-game-shortcuts) · [Testing status](#testing-status) · [Build](#build) · [Peel feature origins](docs/PEEL-ORIGINS.md)
