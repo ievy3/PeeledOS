@@ -2,7 +2,7 @@
 
 **PeeledOS v8.6 · BananaOS 0.7.0 · Peel r20** is available as a pre-release for the **Anbernic RG DS Plus**. PeeledOS includes custom boot animations, a Korean menu option and the dual-screen Peel frontend for Nintendo 3DS games. [Release notes and downloads](https://github.com/ievy3/PeeledOS/releases/tag/v8.6)
 
-[What's new](#whats-new) · [Install](#install) · [In-game shortcuts](#in-game-shortcuts) · [Testing status](#testing-status) · [Build](#build)
+[What's new](#whats-new) · [Install](#install) · [In-game shortcuts](#in-game-shortcuts) · [Testing status](#testing-status) · [Build](#build) · [Peel feature origins](docs/PEEL-ORIGINS.md)
 
 ## See PeeledOS in action
 
@@ -102,6 +102,12 @@ make test       # Headless menu and system checks
 
 PeeledOS builds on work by JorreFog and the BananaOS contributors. [Upstream project and credits](https://github.com/Bananalinux/BananaLinux)
 
-Peel uses the Azahar libretro core with RG DS Plus changes. The release assets include the corresponding Peel, Azahar and Mesa sources and build scripts. [Azahar RF](https://github.com/rfandango/azahar-rf)
+Peel's 3DS core is based on [Azahar RF at `249b6c5`](https://github.com/rfandango/azahar-rf/tree/249b6c58e719dddc5a4aad1b5d2d432047e42320) by rfandango, building on Azahar and Citra. The release assets include the corresponding Peel, Azahar and Mesa sources and build scripts.
+
+**Built for Peel** — [Zest Light](tools/peeledos/zest/README.md) generates intermediate top-screen images. Peel also adds automatic top-screen frame skipping, a 0.75× option for 3D scenes and a pause menu on the lower panel.
+
+**Adapted for OpenGL ES** — Peel ports Qualcomm's SGSR 1 and RF's GPU texture layout conversion from the Vulkan code in the original RF revision.
+
+[Where Peel's features come from](docs/PEEL-ORIGINS.md) compares similar implementations and lists later upstream patches separately from this release.
 
 [MIT license](LICENSE) · [Third-party licenses](THIRD_PARTY.md) · [Mesa license](https://docs.mesa3d.org/license.html)

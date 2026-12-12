@@ -1,5 +1,18 @@
 # Third-party parts
 
+## Nintendo 3DS components in Peel
+
+The [Peel feature guide](docs/PEEL-ORIGINS.md) links each adaptation and later backport to its source. See the [v8.6 source instructions](tools/peeledos/v8.6/README.md) for the release archives and patches.
+
+| Component | Source and use | License and notices |
+| --- | --- | --- |
+| Azahar libretro core | Citra and [Azahar](https://github.com/azahar-emu/azahar), via [rfandango's Azahar RF at `249b6c5`](https://github.com/rfandango/azahar-rf/tree/249b6c58e719dddc5a4aad1b5d2d432047e42320), with RG DS Plus changes | [GPLv3 text](https://github.com/rfandango/azahar-rf/blob/249b6c58e719dddc5a4aad1b5d2d432047e42320/LICENSE.txt). Individual file notices include GPL-2.0-or-later and GPL-3.0-or-later. |
+| Dynarmic | [rfandango's Dynarmic fork](https://github.com/rfandango/dynarmic/tree/0b57316755ef4b76e80a6232e6570145ec8332c5) in the r20 core | [0BSD](https://github.com/rfandango/dynarmic/blob/0b57316755ef4b76e80a6232e6570145ec8332c5/LICENSE.txt). Bundled dependencies retain their notices. |
+| Snapdragon Game Super Resolution 1 | [Qualcomm Innovation Center](https://github.com/SnapdragonGameStudios/snapdragon-gsr), via the RF Vulkan shader adapted to GLES | [BSD 3-Clause](tools/peeledos/sgsr/LICENSE-SGSR.txt) |
+| Mesa and Panfrost | [Mesa](https://www.mesa3d.org/) with [Peel driver patches](tools/peeledos/build-mesa.sh) | [Mesa license information](https://docs.mesa3d.org/license.html) and individual source notices |
+
+## BananaOS components
+
 Banana's own code (ui/src, system/, buildroot/package, tools/) is under the MIT license in LICENSE. It also carries:
 
 | What | Where | From | License |
