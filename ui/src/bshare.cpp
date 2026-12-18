@@ -796,9 +796,11 @@ namespace
 		auto f = session->files.find(fid);
 		if (f != session->files.end()) f->second.done = true;
 		session->done++;
-		answer(r.fd, 200);
+		// (the transfer's end written before the last file's answer: the other way round, the sender, and whoever read
+		// bshare-receive on its answer, could still see "receiving" for a transfer that was over)
 		if (session->done + session->failed >= (int)session->files.size()) endSession(session->failed ? "partly" : "done");
 		else receiveState(*session, "receiving");
+		answer(r.fd, 200);
 	}
 
 	void cancel(Req& r)
