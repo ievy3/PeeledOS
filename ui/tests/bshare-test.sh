@@ -213,6 +213,30 @@ for what, head, body in (
     check(alive and "odd-length-fp" not in open(T + "/run/bshare-peers").read(), "%s: its body not taken, the receiver still answers" % what)
 s, b = post("register", info)
 check(s == 200, "...and a proper register after them: 200")
+print("bshare 4d. made-up devices, idle connections, one large chunk: the receiver holds out")
+for i in range(100):
+    post("register", dict(info, fingerprint="flood-%d" % i, alias="Flood %d" % i))
+lines = open(T + "/run/bshare-peers").read().splitlines()
+check(len(lines) <= 64, "100 made-up devices: bshare-peers keeps at most 64 (%d)" % len(lines))
+check(any(l.startswith("flood-99\t") for l in lines), "...the newest one among them")
+idle = [socket.create_connection(("127.0.0.1", 53391), timeout=10) for _ in range(40)]
+time.sleep(0.3)
+for sk in idle: sk.close()
+time.sleep(0.3)
+try:
+    with urllib.request.urlopen(base + "info", timeout=5) as r: alive = r.status == 200
+except Exception: alive = False
+check(alive, "40 connections left open, then closed: the receiver answers again")
+setting("auto")
+big = os.urandom(3 << 20)
+s, b = post("prepare-upload", files(("c1", "big.dat", big)))
+j = json.loads(b) if s == 200 else {"sessionId": "", "files": {"c1": ""}}
+sk = socket.create_connection(("127.0.0.1", 53391), timeout=30)
+sk.sendall(("POST /api/localsend/v2/upload?sessionId=%s&fileId=c1&token=%s HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n"
+            % (j["sessionId"], j["files"]["c1"])).encode() + (b"%x\r\n" % len(big)) + big + b"\r\n0\r\n\r\n")
+reply = sk.recv(1000).decode(); sk.close()
+check(reply.startswith("HTTP/1.1 200") and open(T + "/data/banana/received/big.dat", "rb").read() == big,
+      "a 3 MB file in one chunk: 200, whole")
 print("bshare (receiving): %d passed, %d failed" % (passed, failed))
 sys.exit(1 if failed else 0)
 EOF

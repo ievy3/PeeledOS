@@ -285,8 +285,24 @@ namespace
 		for (auto* s : { &p.alias, &p.model, &p.type }) for (auto& c : *s) if (c == '\t' || c == '\n') c = ' ';
 		p.seen = (long long)time(nullptr);
 		std::lock_guard<std::mutex> l(peersMu);
+		// (anyone on the network can announce made-up fingerprints: the list kept to the devices seen in the last 10
+		// minutes, at most 64, and bshare-peers written only when it changed or once a second, not for every packet)
+		static long long written = 0;
+		auto at = peers.find(fp);
+		bool changed = at == peers.end() || at->second.ip != p.ip || at->second.port != p.port ||
+			at->second.protocol != p.protocol || at->second.alias != p.alias || at->second.model != p.model || at->second.type != p.type;
+		if (at == peers.end())
+		{
+			for (auto i = peers.begin(); i != peers.end();) i = p.seen - i->second.seen >= 600 ? peers.erase(i) : std::next(i);
+			if (peers.size() >= 64)
+			{
+				auto oldest = peers.begin();
+				for (auto i = peers.begin(); i != peers.end(); ++i) if (i->second.seen < oldest->second.seen) oldest = i;
+				peers.erase(oldest);
+			}
+		}
 		peers[fp] = p;
-		writePeers();
+		if (changed || p.seen != written) { writePeers(); written = p.seen; }
 	}
 
 	// ---- where a received file goes ------------------------------------------------------------------------------
@@ -535,10 +551,18 @@ namespace
 				// negative one became a length of nearly 2^64 for the sink, and the limit was only looked at once the
 				// whole chunk was in memory)
 				if (n < 0 || n > limit - got) return -1;
-				while ((long long)b.size() < n + 2) if (!more(b)) return -1;
-				if (!sink(b.data(), (size_t)n)) return -1;
-				got += n;
-				b.erase(0, (size_t)n + 2);
+				// the chunk to the sink as it comes, a read at a time (taken in whole first, a sender's one chunk of a
+				// few GB, as large as the file, was held in memory before any of it reached the card)
+				for (long long left = n; left > 0;)
+				{
+					if (b.empty() && !more(b)) return -1;
+					size_t take = (size_t)std::min<long long>(left, (long long)b.size());
+					if (!sink(b.data(), take)) return -1;
+					got += (long long)take; left -= (long long)take;
+					b.erase(0, take);
+				}
+				while (b.size() < 2) if (!more(b)) return -1;
+				b.erase(0, 2);
 			}
 		}
 		long long want = r.head.count("content-length") ? atoll(r.head["content-length"].c_str()) : 0;
@@ -905,7 +929,11 @@ namespace
 				{
 					char ip[INET_ADDRSTRLEN] = "";
 					inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
-					std::thread(serveOne, c, std::string(ip), m).detach();
+					// (a thread for each connection, at most 32 at once: one per connection with no end, connections
+					// left open by anyone on the network piled up threads, each with its stack, until there was no memory)
+					static std::atomic<int> serving{ 0 };
+					if (serving.fetch_add(1) >= 32) { serving--; close(c); }
+					else std::thread([c, ip = std::string(ip), m]() { serveOne(c, ip, m); serving--; }).detach();
 				}
 			}
 			if (pf[1].revents & POLLIN)
