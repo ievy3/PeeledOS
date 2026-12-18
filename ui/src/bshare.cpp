@@ -378,13 +378,17 @@ namespace
 	}
 
 	// whether <path> is in Banana's own folder on the card (banana/: the settings, the systems list and its commands,
-	// the Wi-Fi's and the accounts' files, SSH's keys) and not in banana/received. The names as exFAT takes them, case
-	// aside ("Banana/" is banana/ there)
+	// the Wi-Fi's and the accounts' files, SSH's keys) and not in banana/received, or in another folder of the card
+	// whose files the handheld runs or reads as its own: store/ (the Apps shelf runs store/tiles/*.sh with bash, run-3ds
+	// the Store's pocket-native), retroarch/ (cores, its config), home/ (the apps' HOME and config), apps/ (the Store
+	// apps' own files). The names as exFAT takes them, case aside ("Banana/" is banana/ there)
 	bool inOwnFolder(const std::string& path)
 	{
 		if (path.compare(0, data.size() + 1, data + "/") != 0) return false;
 		std::string rel = path.substr(data.size() + 1);
 		for (auto& c : rel) c = (char)tolower((unsigned char)c);
+		for (const std::string d : { "store", "retroarch", "home", "apps" })
+			if (rel == d || rel.compare(0, d.size() + 1, d + "/") == 0) return true;
 		if (rel != "banana" && rel.compare(0, 7, "banana/") != 0) return false;
 		return rel.compare(0, 16, "banana/received/") != 0;
 	}
