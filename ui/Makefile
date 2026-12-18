@@ -102,6 +102,10 @@ tests/gamecomp-test: tests/gamecomp-test.cpp src/gamecomp.cpp src/gamecomp.h src
 tests/lang-raw-test: tests/lang-raw-test.cpp src/lang.cpp src/lang.h
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/lang-raw-test.cpp src/lang.cpp -lpthread
 
+# the JSON reader: names given twice, a large object in time (tests/run.sh runs it)
+tests/json-test: tests/json-test.cpp src/json.cpp src/json.h
+	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/json-test.cpp src/json.cpp
+
 # the save sync's blank saves, vault and journal (tests/run.sh runs it)
 tests/paths-test: tests/paths-test.cpp src/save_paths.cpp src/save_paths.h src/sync_core.cpp src/sync_core.h src/json.cpp
 	$(CXX) $(CXXFLAGS) -Isrc -o $@ tests/paths-test.cpp src/save_paths.cpp src/sync_core.cpp src/json.cpp -ldl
@@ -206,7 +210,7 @@ install:
 clean:
 	rm -rf rc-obj
 	rm -f tests/kms-retry-test tests/sd2-race-test
-	rm -f banana-ui banana-leaseshim.so libasound_module_pcm_banana_eq.so banana-scrape banana-sync banana-bshare banana-fetch tests/pokemon-test tests/gamecomp-test tests/input-test tests/wav-test tests/eq-test tests/lang-raw-test tests/lang-test tests/complink-test tests/nds-pages-test tests/nds-rom-test tests/nds-rom-dump tests/nds-ram-test tests/nds-logic-test tests/nds-romfile-test tests/nds-townmap-test tests/gba-live-test tests/gba-pages-test tests/gba-rom-test tests/gba-items-gen tests/soft-base-test tests/gba-exp-test tests/gba-expitems-gen tests/gba-hidden-items tests/ach-test tests/boxart-pick-test tests/gbarun-test tests/settings-test tests/playtime-test tests/away-test
+	rm -f banana-ui banana-leaseshim.so libasound_module_pcm_banana_eq.so banana-scrape banana-sync banana-bshare banana-fetch tests/pokemon-test tests/gamecomp-test tests/input-test tests/wav-test tests/eq-test tests/lang-raw-test tests/json-test tests/lang-test tests/complink-test tests/nds-pages-test tests/nds-rom-test tests/nds-rom-dump tests/nds-ram-test tests/nds-logic-test tests/nds-romfile-test tests/nds-townmap-test tests/gba-live-test tests/gba-pages-test tests/gba-rom-test tests/gba-items-gen tests/soft-base-test tests/gba-exp-test tests/gba-expitems-gen tests/gba-hidden-items tests/ach-test tests/boxart-pick-test tests/gbarun-test tests/settings-test tests/playtime-test tests/away-test
 	rm -f tests/pbp-test
 
 .PHONY: host install clean

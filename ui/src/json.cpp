@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <sstream>
+#include <unordered_map>
 
 namespace banana
 {
@@ -121,6 +122,10 @@ namespace banana
 				{
 					v->kind = JVal::OBJ;
 					i++;
+					// (each name's place in obj, once there are more than a few: a scan of every earlier name for each
+					// new one took 17 s of CPU on a PC for a 1 MB object of 100,000 names, a body anyone on the Wi-Fi
+					// can send Bshare)
+					std::unordered_map<std::string, size_t> at;
 					for (;;)
 					{
 						ws();
@@ -133,9 +138,20 @@ namespace banana
 						i++;
 						JPtr m;
 						if (!value(m, depth + 1)) return false;
-						bool dup = false;
-						for (auto& e : v->obj) if (e.first == k) { e.second = m; dup = true; }	// the last one wins
-						if (!dup) v->obj.emplace_back(k, m);
+						// (a name given twice: the last one wins, in the first one's place)
+						if (v->obj.size() < 16)
+						{
+							bool dup = false;
+							for (auto& e : v->obj) if (e.first == k) { e.second = m; dup = true; break; }
+							if (!dup) v->obj.emplace_back(k, m);
+						}
+						else
+						{
+							if (at.empty()) for (size_t n = 0; n < v->obj.size(); n++) at.emplace(v->obj[n].first, n);
+							auto f = at.find(k);
+							if (f != at.end()) v->obj[f->second].second = m;
+							else { at.emplace(k, v->obj.size()); v->obj.emplace_back(k, m); }
+						}
 						ws();
 						if (i < s.size() && s[i] == ',') { i++; continue; }
 						if (i < s.size() && s[i] == '}') { i++; return true; }
