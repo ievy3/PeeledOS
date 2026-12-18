@@ -100,7 +100,11 @@ mount -t vfat -o ro,noatime ${DISK}p1 /boot 2>/dev/null
 # exFAT, so the card can be read and filled on any computer
 data() { mount -t exfat -o noatime,uid=0,gid=0,fmask=0000,dmask=0000,iocharset=utf8,errors=remount-ro ${DISK}p4 /data 2>/dev/null; }
 data || {
+    # (boot-guard's wait for the menu is held while the check runs: a big card's repair outlasted it, and an update
+    # on trial was rolled back and the handheld restarted in the middle of the repair)
+    : > /run/banana/data-check
     fsck.exfat -y ${DISK}p4 >/dev/null 2>&1
+    rm -f /run/banana/data-check
     data
 } ||
     # formatted another way on a computer (FAT32...): whatever the kernel can mount

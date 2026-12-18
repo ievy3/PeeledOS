@@ -159,8 +159,15 @@ early)
     ;;
 wait)
     new=$2; prev=$3
-    i=0
+    i=0; held=0
     while [ $i -lt "$WAIT" ]; do
+        # rcS checking the data partition (/run/banana/data-check, while fsck.exfat runs): those seconds don't count.
+        # A big card's repair outlasted the 120 s, and the new system, which was fine, was rolled back and restarted
+        # with reboot -f in the middle of the repair. At most 30 minutes held, so a check that never ends still does
+        if [ -e "$RUN/data-check" ] && [ $held -lt 1800 ]; then
+            [ $held = 0 ] && say "slot $new on trial: the wait is held while the data partition is checked"
+            sleep 1; held=$((held + 1)); continue
+        fi
         if [ -e "$RUN/boot-ok" ]; then
             # (only this trial's: a switch of slots made since names another, and stays)
             read -r now rest < "$TRIAL" 2>/dev/null || :

@@ -186,6 +186,32 @@ WAIT=1 run timeout wait b a
 [ -e "$OUT/timeout/boot/trial" ] && bad "timeout: the trial stayed after the rollback"
 grep -q "no menu after 1 s" "$OUT/timeout/boot/rolled-back" || bad "timeout: the note doesn't say the menu didn't come up"
 
+# 10b. the data partition checked (fsck.exfat, /run/banana/data-check) while the trial waits: those seconds don't count,
+# and once the check is over the wait goes on as before
+card fsck; onb fsck; printf 'b a 0\n' > "$OUT/fsck/boot/trial"
+run fsck early
+: > "$OUT/fsck/run/banana/data-check"
+WAIT=1 run fsck wait b a &
+gp=$!
+sleep 3
+[ -e "$OUT/fsck/rebooted" ] && bad "fsck: the system was rolled back while the data partition was checked"
+[ "$(dflt fsck)" = b ] || bad "fsck: the default moved to $(dflt fsck) during the check"
+grep -q "the wait is held while the data partition is checked" "$OUT/fsck/run/banana/boot-times" ||
+    bad "fsck: the guard didn't say the wait is held"
+rm -f "$OUT/fsck/run/banana/data-check"
+wait $gp
+[ "$(cat "$OUT/fsck/rebooted" 2>/dev/null)" = clean ] || bad "fsck: no restart once the check was over and no menu came"
+card fsckok; onb fsckok; printf 'b a 0\n' > "$OUT/fsckok/boot/trial"
+run fsckok early
+: > "$OUT/fsckok/run/banana/data-check"
+# (WAIT=2: with 1 s, a look between the rm and the touch left no second look before the wait ended)
+WAIT=2 run fsckok wait b a &
+gp=$!
+sleep 3; rm -f "$OUT/fsckok/run/banana/data-check"; touch "$OUT/fsckok/run/banana/boot-ok"
+wait $gp
+[ -e "$OUT/fsckok/rebooted" ] && bad "fsckok: the menu came up after the check, but the system was rolled back"
+[ -e "$OUT/fsckok/boot/trial" ] && bad "fsckok: the trial stayed after the menu came up"
+
 # 11. one missed start is allowed: starts 1/2 only record the next start, no rollback; the second missed one is the
 # one that goes back (starts 2, case 7)
 card missed; onb missed; printf 'b a 1\n' > "$OUT/missed/boot/trial"
