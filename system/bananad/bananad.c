@@ -107,7 +107,20 @@ static void on_hup(int sig) { (void)sig; reload = 1; }
 static volatile sig_atomic_t term_to_loop;
 /* rcK's: the recording written out, then gone. Anywhere else (a sleep's or a shutdown's own waits, which may not come
  * back to the loop) at once, as before the recorder */
-static void on_term(int sig) { (void)sig; stopping = 1; if (!term_to_loop) _exit(0); }
+/* the game's groups a sleep stopped (SIGSTOP), as kill() targets, until its wake continues them: a TERM from rcK during
+ * the pre-sleep hooks (up to ~16 s: Wi-Fi's flock waits, a driver unloaded) ended bananad with the game still stopped,
+ * so rcK's TERM to it waited forever, nothing was saved, and /data was busy at its umount */
+#define PAUSED_MAX 16
+static volatile pid_t paused[PAUSED_MAX];
+static volatile sig_atomic_t paused_n;
+static void on_term(int sig)
+{
+	(void)sig;
+	stopping = 1;
+	if (term_to_loop) return;
+	for (int i = 0; i < paused_n && i < PAUSED_MAX; i++) kill(paused[i], SIGCONT);	/* (kill is async-signal-safe) */
+	_exit(0);
+}
 
 static double mono(void)
 {
@@ -737,9 +750,12 @@ static pid_t pgrp_member(pid_t pg, const char *comm)
  * port, but a SIGSTOP can't be caught to be passed on */
 static void game_signal(pid_t game, pid_t pg, int sig)
 {
-	kill(pg > 0 ? -pg : game, sig);
+	if (sig == SIGSTOP) paused_n = 0;
+	pid_t target = pg > 0 ? -pg : game;
+	if (sig == SIGSTOP) { paused[0] = target; paused_n = 1; }
+	kill(target, sig);
 	DIR *d = opendir("/proc");
-	if (!d) return;
+	if (!d) { if (sig == SIGCONT) paused_n = 0; return; }
 	struct dirent *e;
 	while ((e = readdir(d))) {
 		if (!isdigit((unsigned char)e->d_name[0])) continue;
@@ -751,9 +767,13 @@ static void game_signal(pid_t game, pid_t pg, int sig)
 		char state;
 		if (!close || sscanf(close + 1, " %c %d %d", &state, &ppid, &pgrp) != 3) continue;
 		/* a child of the game leading a group of its own (setsid, setpgid): that group too */
-		if (ppid == game && pgrp == atoi(e->d_name) && pgrp != pg) kill(-pgrp, sig);
+		if (ppid == game && pgrp == atoi(e->d_name) && pgrp != pg) {
+			if (sig == SIGSTOP && paused_n < PAUSED_MAX) { paused[paused_n] = -pgrp; paused_n = paused_n + 1; }
+			kill(-pgrp, sig);
+		}
 	}
 	closedir(d);
+	if (sig == SIGCONT) paused_n = 0;
 }
 
 /* the game's ROM, as banana-ui gave it to the launcher (BANANA_ROM in its environment); "" if none */
