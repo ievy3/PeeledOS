@@ -1621,7 +1621,7 @@ namespace banana
 		if (it.key == "ssh") spawn("/usr/libexec/banana/ssh", v == "on" ? "up" : "down");
 		if (it.key == "share") spawn("/usr/libexec/banana/share", v == "on" ? "up" : "down");
 		if (it.key == "share_login") spawn("/usr/libexec/banana/share", "restart");	// (nothing when it is off)
-		if (it.key == "sd2_roms") spawn("/usr/libexec/banana/sd2", "scan");
+		if (it.key == "sd2_roms") sd2Scan();	// (under sd2.lock, as bananad's scans: two at once mounted the card twice)
 	}
 
 	// the subpages: a section with no tile on the groups' grid, opened by A (or RIGHT) on a PAGE row of another
@@ -1905,7 +1905,7 @@ namespace banana
 			spawn("/usr/libexec/banana/wifi", rs["wifi"] == "off" ? "down" : "up");
 			spawn("/usr/libexec/banana/ssh", rs["ssh"] == "on" ? "up" : "down");
 			spawn("/usr/libexec/banana/share", rs["share"] == "on" ? "up" : "down");
-			spawn("/usr/libexec/banana/sd2", "scan");
+			sd2Scan();
 			poke("bananad");
 		}
 
