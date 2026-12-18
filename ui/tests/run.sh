@@ -94,6 +94,7 @@ make -s -C "$HERE" tests/textfile-test >/dev/null && "$HERE/tests/textfile-test"
 make -s -C "$HERE" tests/gbarun-test >/dev/null && "$HERE/tests/gbarun-test" 2> "$OUT/gbarun-test.log" || { echo "FAIL the Game Boy Advance line beside GBA DS: $(grep FAIL "$OUT/gbarun-test.log" | head -3)"; fail=1; }
 # the translations: a line's %d takes a number only, not a game's or a file's name
 make -s -C "$HERE" tests/lang-raw-test >/dev/null && "$HERE/tests/lang-raw-test" "$OUT" 2> "$OUT/lang-raw-test.log" || { echo "FAIL the translations: $(grep FAIL "$OUT/lang-raw-test.log" | head -3)"; fail=1; }
+make -s -C "$HERE" tests/json-test >/dev/null && "$HERE/tests/json-test" 2> "$OUT/json-test.log" || { echo "FAIL the JSON reader: $(grep FAIL "$OUT/json-test.log" | head -3)"; fail=1; }
 # the speaker EQ: profiles parsed as Equalizer APO's, the curves against reference values, headroom, no clipping, stability
 make -s -C "$HERE" tests/eq-test >/dev/null && "$HERE/tests/eq-test" > "$OUT/eq-test.log" || { echo "FAIL the speaker EQ: $(grep FAIL "$OUT/eq-test.log" | head -3)"; fail=1; }
 # the menu's WAV reader: a theme's broken sample rate is refused, not divided by

@@ -7,7 +7,10 @@
 M=/run/sd2
 S=/run/banana/sd2
 mkdir -p $M $S
-data_disk=$(sed -n 's|^/dev/\(mmcblk[0-9]*\)p[0-9]* /data .*|\1|p' /proc/mounts | head -n 1)
+# (the disk rcS booted from, which it writes to /run/banana/disk: /data in /proc/mounts alone missed it when the data
+# partition couldn't be mounted and /data was a tmpfs, and the system's own card then passed for the second card)
+data_disk=$(cat /run/banana/disk 2>/dev/null); data_disk=${data_disk##*/}
+[ -n "$data_disk" ] || data_disk=$(sed -n 's|^/dev/\(mmcblk[0-9]*\)p[0-9]* /data .*|\1|p' /proc/mounts | head -n 1)
 # is there a second slot at all (the RG DS has one, the Plus two): a card reader with card detection (cd-gpios) that
 # isn't the one the system's card is in. $S/slot tells Settings to offer the second card.
 data_host=$(readlink -f /sys/class/block/$data_disk/device 2>/dev/null | sed -n 's|.*/\(mmc[0-9]*\)/mmc[0-9]*:[^/]*$|\1|p')

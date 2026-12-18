@@ -486,10 +486,12 @@ check "$(grep -c '^[[:space:]]*veto files = .*/\*romsync\.json\*/' "$L/share")" 
 # with the whole ssh folder; ksmbd.subauth is ksmbd's own, never on the card)
 missing=
 for f in $(sed -n 's|^[[:space:]]*veto files = ||p' "$L/share" | tr '/' '\n' | sed 's/^\*//; s/\*$//'); do
-    case $f in ''|host_key_ed25519|ksmbd.subauth) continue ;; esac
+    case $f in ''|host_key_ed25519|ksmbd.subauth) continue ;; .beta) f=updates/.beta ;; esac
     grep -q "banana/${f}[[:space:];]" "$L/sftp-session" || missing="$missing $f"
 done
 check "${missing:-none}" "none" "the share's SFTP masks each secret the share vetoes"
+# the test versions' password (update's banana/updates/.beta, a curl config with the user and password)
+check "$(grep -c '^[[:space:]]*veto files = .*/\*\.beta/' "$L/share")" "1" "the share vetoes banana/updates/.beta"
 check "$(grep -c 'banana/romsync\.json\.new' "$L/sftp-session")" "1" "...the copy beside romsync.json too"
 # gw-meta on a full card (as above): the Game & Watch folder's gamelist.xml, with the scraper's entries, stays whole
 echo "a full card: gw-meta leaves gamelist.xml whole"
@@ -859,7 +861,7 @@ echo "run-3ds: a kit's game starts even when BananaOS's program or the launcher'
 P3=$T/3ds; K3="$P3/roms/Pocket Native"; ID3=0004000000055D00
 mkdir -p "$P3/builtin" "$K3/pocket-native/games/$ID3" "$P3/data/cache"
 : > "$K3/pocket-native/games/$ID3/title.so"
-printf '#!/bin/sh\necho builtin >> "%s/ran"\n[ -n "$BUILTIN_OLD" ] && { echo "could not load title.so, it was built for version 8 of the interface, this is 7, interpreting everything"; exec sleep 30; }\nexit ${BUILTIN_EXIT:-0}\n' "$P3" > "$P3/builtin/pocket-native"
+printf '#!/bin/sh\necho builtin >> "%s/ran"\n[ -n "$BUILTIN_OLD" ] && { echo "could not load title.so, it was built for version 8 of the interface, this is 7, interpreting everything"; exec sleep 30; }\n[ -n "$BUILTIN_SLEEP" ] && exec sleep 30\nexit ${BUILTIN_EXIT:-0}\n' "$P3" > "$P3/builtin/pocket-native"
 printf '#!/bin/sh\necho kit >> "%s/ran"; exit 0\n' "$P3" > "$K3/pocket-native/pocket-native"
 chmod +x "$P3/builtin/pocket-native" "$K3/pocket-native/pocket-native"
 sed -e "s|/data/store/apps/pocketnative|$P3/store|g" -e "s|/usr/share/pocket-native|$P3/builtin|g" -e "s|/data/cache/|$P3/data/cache/|g" \
@@ -883,6 +885,10 @@ T3=$(date +%s)
 check "$(BUILTIN_OLD=1 r3 "$K3/Game.sh")" "0:builtin kit " "BananaOS's program older than the kit's game goes on interpreting (#386): stopped, the kit's own runs it"
 check "$(( $(date +%s) - T3 < 10 ))" "1" "... within the first seconds, not when the game ends"
 check "$(grep -c 'of the interface' "$K3/pocket-native/games/$ID3/data/log-builtin.txt")" "1" "... BananaOS's program's log kept (log-builtin.txt)"
+# the menu's quit in the game's first seconds: the run ends there, the kit's program doesn't start the game again
+rm -f "$P3/ran"; BUILTIN_SLEEP=1 sh "$P3/run-3ds" "$K3/Game.sh" >/dev/null 2>&1 &
+Q3=$!; sleep 1; kill -TERM $Q3; wait $Q3
+check "$(tr '\n' ' ' < "$P3/ran" 2>/dev/null)" "builtin " "a quit in the first 10 s ends the game, not a second start with the kit's program"
 printf '#!/bin/sh\necho launcher >> "%s/ran"\n' "$P3" > "$K3/Other.sh"
 check "$(r3 "$K3/Other.sh")" "0:launcher " "a launcher run-3ds doesn't read: run as the kit wrote it, as the ports folder does"
 printf '#!/bin/sh\necho launcher >> "%s/ran"\nexec "$(dirname "$0")/pocket-native/run.sh" 0004000000099900\n' "$P3" > "$K3/Gone.sh"

@@ -378,13 +378,17 @@ namespace
 	}
 
 	// whether <path> is in Banana's own folder on the card (banana/: the settings, the systems list and its commands,
-	// the Wi-Fi's and the accounts' files, SSH's keys) and not in banana/received. The names as exFAT takes them, case
-	// aside ("Banana/" is banana/ there)
+	// the Wi-Fi's and the accounts' files, SSH's keys) and not in banana/received, or in another folder of the card
+	// whose files the handheld runs or reads as its own: store/ (the Apps shelf runs store/tiles/*.sh with bash, run-3ds
+	// the Store's pocket-native), retroarch/ (cores, its config), home/ (the apps' HOME and config), apps/ (the Store
+	// apps' own files). The names as exFAT takes them, case aside ("Banana/" is banana/ there)
 	bool inOwnFolder(const std::string& path)
 	{
 		if (path.compare(0, data.size() + 1, data + "/") != 0) return false;
 		std::string rel = path.substr(data.size() + 1);
 		for (auto& c : rel) c = (char)tolower((unsigned char)c);
+		for (const std::string d : { "store", "retroarch", "home", "apps" })
+			if (rel == d || rel.compare(0, d.size() + 1, d + "/") == 0) return true;
 		if (rel != "banana" && rel.compare(0, 7, "banana/") != 0) return false;
 		return rel.compare(0, 16, "banana/received/") != 0;
 	}
@@ -721,7 +725,10 @@ namespace
 		}
 		size_t slash = dest.rfind('/');
 		mkdirs(dest.substr(0, slash));
-		tmp = dest.substr(0, slash + 1) + "." + dest.substr(slash + 1) + ".part";
+		// (a name of its own for each upload: two files of a send whose names the card makes the same, "a:b" and
+		// "a_b", or "Save.sav" and "save.sav" on exFAT, were written into one .part at once and came out mixed)
+		static std::atomic<unsigned> uploads{ 0 };
+		tmp = dest.substr(0, slash + 1) + ".bshare-" + std::to_string(getpid()) + "-" + std::to_string(++uploads) + ".part";
 		FILE* out = fopen(tmp.c_str(), "wb");
 		if (!out) { answer(r.fd, 500, "{\"message\":\"Can't write on the card\"}"); return; }
 		long long n = readBody(r, [&](const char* p, size_t len)
@@ -743,8 +750,25 @@ namespace
 			answer(r.fd, 500, "{\"message\":\"The file didn't arrive whole\"}");
 			return;
 		}
-		std::string final = freeName(dest);
-		rename(tmp.c_str(), final.c_str());
+		// (never over a file that is there: freeName's name could be taken between its look and the rename, by the
+		// other file of the same name above. RENAME_NOREPLACE says so, and the next free name is taken; a card that
+		// doesn't take it renames as before)
+		std::string final;
+		int moved = -1;
+		for (int tries = 0; tries < 20 && moved != 0; tries++)
+		{
+			final = freeName(dest);
+			moved = renameat2(AT_FDCWD, tmp.c_str(), AT_FDCWD, final.c_str(), RENAME_NOREPLACE);
+			if (moved != 0 && errno != EEXIST) { moved = rename(tmp.c_str(), final.c_str()); break; }
+		}
+		if (moved != 0)
+		{
+			unlink(tmp.c_str());
+			session->failed++;
+			session->got -= std::max(0LL, n);
+			answer(r.fd, 500, "{\"message\":\"Can't write on the card\"}");
+			return;
+		}
 		auto f = session->files.find(fid);
 		if (f != session->files.end()) f->second.done = true;
 		session->done++;
