@@ -18,7 +18,7 @@ mkdir $V/empty-ssh &&
 mount --bind $V/empty-ssh $V/banana/banana/ssh &&
 mount -o remount,bind,ro $V/banana/banana/ssh || exit 1
 for f in banana/accounts.conf banana/wifi.conf banana/nas.conf banana/nas.key banana/ra.token \
-        banana/romsync.json banana/romsync.json.new; do
+        banana/romsync.json banana/romsync.json.new banana/updates/.beta; do
     [ -f $V/banana/$f ] && { mount --bind /run/banana/sftp/empty $V/banana/$f || exit 1; }
 done
 mount -o remount,ro $V || exit 1

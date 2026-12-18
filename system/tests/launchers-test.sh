@@ -486,10 +486,12 @@ check "$(grep -c '^[[:space:]]*veto files = .*/\*romsync\.json\*/' "$L/share")" 
 # with the whole ssh folder; ksmbd.subauth is ksmbd's own, never on the card)
 missing=
 for f in $(sed -n 's|^[[:space:]]*veto files = ||p' "$L/share" | tr '/' '\n' | sed 's/^\*//; s/\*$//'); do
-    case $f in ''|host_key_ed25519|ksmbd.subauth) continue ;; esac
+    case $f in ''|host_key_ed25519|ksmbd.subauth) continue ;; .beta) f=updates/.beta ;; esac
     grep -q "banana/${f}[[:space:];]" "$L/sftp-session" || missing="$missing $f"
 done
 check "${missing:-none}" "none" "the share's SFTP masks each secret the share vetoes"
+# the test versions' password (update's banana/updates/.beta, a curl config with the user and password)
+check "$(grep -c '^[[:space:]]*veto files = .*/\*\.beta/' "$L/share")" "1" "the share vetoes banana/updates/.beta"
 check "$(grep -c 'banana/romsync\.json\.new' "$L/sftp-session")" "1" "...the copy beside romsync.json too"
 # gw-meta on a full card (as above): the Game & Watch folder's gamelist.xml, with the scraper's entries, stays whole
 echo "a full card: gw-meta leaves gamelist.xml whole"
