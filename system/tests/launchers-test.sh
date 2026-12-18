@@ -490,6 +490,11 @@ for f in $(sed -n 's|^[[:space:]]*veto files = ||p' "$L/share" | tr '/' '\n' | s
     grep -q "banana/${f}[[:space:];]" "$L/sftp-session" || missing="$missing $f"
 done
 check "${missing:-none}" "none" "the share's SFTP masks each secret the share vetoes"
+# rcK stops the card's other writers (an update's download, banana-fetch, the scraper, Bshare) before it unmounts /data
+K=$R/system/rootfs/etc/init.d/rcK
+before_umount() { awk -v w="$1" 'index($0, w) && !u { f = 1 } /^umount \/data/ { u = 1 } END { print f + 0 }' "$K"; }
+check "$(before_umount 'update cancel') $(before_umount 'killall -TERM banana-fetch banana-scrape banana-bshare')" "1 1" \
+    "rcK stops the update's download and the helpers that write to the card before the unmount"
 # the test versions' password (update's banana/updates/.beta, a curl config with the user and password)
 check "$(grep -c '^[[:space:]]*veto files = .*/\*\.beta/' "$L/share")" "1" "the share vetoes banana/updates/.beta"
 check "$(grep -c 'banana/romsync\.json\.new' "$L/sftp-session")" "1" "...the copy beside romsync.json too"
