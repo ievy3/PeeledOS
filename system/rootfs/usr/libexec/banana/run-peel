@@ -232,8 +232,12 @@ export PAN_BO_KEEP_MAP="${PAN_BO_KEEP_MAP:-1}" PAN_BO_CACHE_NO_LABEL="${PAN_BO_C
 export PAN_GLTHREAD_SAFE="${PAN_GLTHREAD_SAFE:-1}" mesa_glthread="${mesa_glthread:-true}"
 
 mkdir -p "$state" "$PEEL_SAVE" "$PEEL_SYSTEM" "$MESA_SHADER_CACHE_DIR" /data/screenshots || exit 1
+# (the kernel's value before, put back once Peel is gone: left at 150, the menu and every game after kept the higher
+# reclaim watermarks until the next boot)
+wsf=/proc/sys/vm/watermark_scale_factor wsf_before=
 if [ -c /dev/zram0 ] || [ -b /dev/zram0 ]; then
-    echo 150 > /proc/sys/vm/watermark_scale_factor 2>/dev/null || :
+    wsf_before=$(cat "$wsf" 2>/dev/null)
+    echo 150 > "$wsf" 2>/dev/null || :
 fi
 [ ! -f "$PEEL_LOG" ] || mv -f "$PEEL_LOG" "$state/last.1.log"
 
@@ -261,4 +265,5 @@ done
 # trap removed the options file it reads. Waited again until Peel is gone, as run-3ds does)
 wait "$game_pid"; status=$?
 while kill -0 "$game_pid" 2>/dev/null; do wait "$game_pid"; status=$?; done
+[ -n "$wsf_before" ] && { echo "$wsf_before" > "$wsf"; } 2>/dev/null
 exit $status
