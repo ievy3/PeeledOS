@@ -138,14 +138,16 @@ static int pm_text_px(int x, int ytop, int px, int bold, uint32_t c, int a, cons
 static int pm_textw(double size, int bold, const char *s) { return pm_text_px(0, 0, pm_u(size), bold, 0, 0, s, 0); }
 static void pm_text(double x, double y, double size, int bold, uint32_t c, const char *s) { pm_text_px(pm_u(x), pm_u(y), pm_u(size), bold, c, 255, s, 1); }
 static void pm_rtext(double xr, double y, double size, int bold, uint32_t c, const char *s) { pm_text_px(pm_u(xr) - pm_textw(size, bold, s), pm_u(y), pm_u(size), bold, c, 255, s, 1); }
-// one line cut to fit width (units) with an ellipsis
-static void pm_fit(char *s, double size, int bold, double width) {
+// one line cut to fit width (units) with an ellipsis; cap is the size of s's buffer. (The ellipsis is 3 bytes: with
+// strcpy, a cut a byte or two shorter than the text could still run past the end of a buffer the text nearly filled)
+static void pm_fit(char *s, size_t cap, double size, int bold, double width) {
     if (pm_textw(size, bold, s) <= pm_u(width)) return;
     size_t n = strlen(s);
     while (n > 0) {
         do n--; while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80);
+        if (n + sizeof "…" > cap) continue;
         char t[256]; snprintf(t, sizeof t, "%.*s…", (int)n, s);
-        if (pm_textw(size, bold, t) <= pm_u(width)) { strcpy(s, t); return; }
+        if (pm_textw(size, bold, t) <= pm_u(width)) { snprintf(s, cap, "%s", t); return; }
     }
 }
 // Chinese text has no spaces: a line may break between any two such characters (Hangul keeps breaking at spaces).
@@ -163,7 +165,11 @@ static int pm_para(double x, double y, double width, double size, double lh, int
         } else {                                           // a run up to a space or a Chinese character
             while (*e && *e != ' ') { const char *f = e; if (pm_cjk(pm_utf8(&f))) break; e = f; }
         }
-        size_t n = (size_t)(e - s); if (n >= sizeof word) n = sizeof word - 1;
+        size_t n = (size_t)(e - s);
+        if (n >= sizeof word) {   // (a long run cut at a character's start: cut in the middle of one, both halves were bad UTF-8)
+            n = sizeof word - 1;
+            while (n > 1 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
+        }
         memcpy(word, s, n); word[n] = 0; s += n;
         char t[384]; snprintf(t, sizeof t, "%s%s%s", line, *line && space ? " " : "", word);
         if (*line && pm_textw(size, 0, t) > pm_u(width)) {
@@ -279,7 +285,7 @@ static void pm_draw_top(const struct pm_view *v) {
     // the game card
     pm_box(24, 56, 592, 132, 16, PM_HERO, 235, 0xFFFFFF, 20);
     pm_thumb(44, 76, 152, 92, 10, v);
-    char t[160]; snprintf(t, sizeof t, "%s", v->title); pm_fit(t, 26, 1, 392);
+    char t[160]; snprintf(t, sizeof t, "%s", v->title); pm_fit(t, sizeof t, 26, 1, 392);
     pm_text(216, 82, 26, 1, PM_INK, t);
     pm_text(216, 124, 17, 0, PM_ACCENT, v->sub);
     pm_text(216, 150, 15, 0, PM_DIM, "Nintendo 3DS · Peel");
@@ -291,7 +297,7 @@ static void pm_draw_top(const struct pm_view *v) {
     if (v->stepper[v->sel] && v->value[v->sel][0]) pm_rtext(592, 254, 19, 0, PM_ACCENT, v->value[v->sel]);
     pm_para(48, 298, 544, 18, 30, 3, 0xC9C6BE, v->help[v->sel] ? v->help[v->sel] : "");
     // the shortcuts that work while playing
-    if (v->keys) { char k[256]; snprintf(k, sizeof k, "%s", v->keys); pm_fit(k, 15, 0, 592); pm_text(320 - pm_textw(15, 0, k) / pm_X / 2, 428, 15, 0, PM_DIM, k); }
+    if (v->keys) { char k[256]; snprintf(k, sizeof k, "%s", v->keys); pm_fit(k, sizeof k, 15, 0, 592); pm_text(320 - pm_textw(15, 0, k) / pm_X / 2, 428, 15, 0, PM_DIM, k); }
 }
 static void pm_draw_bottom(const struct pm_view *v, int ph) {
     pm_oy = ph;
