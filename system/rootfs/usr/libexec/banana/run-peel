@@ -257,4 +257,8 @@ while kill -0 "$game_pid" 2>/dev/null; do
     fi
     sleep 0.5
 done
-wait "$game_pid"
+# (a signal ends a wait at once: the launcher returned while Peel still held the display and the sound, and the EXIT
+# trap removed the options file it reads. Waited again until Peel is gone, as run-3ds does)
+wait "$game_pid"; status=$?
+while kill -0 "$game_pid" 2>/dev/null; do wait "$game_pid"; status=$?; done
+exit $status
