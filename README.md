@@ -1,9 +1,9 @@
 # PeeledOS
 
 > [!IMPORTANT]
-> **Development ended on 12 December 2026.** PeeledOS v8.6 is the final firmware release. Future 3DS updates will ship through [Peel 3DS](https://github.com/ievy3/Peel-3DS). [Peel 3DS v0.1.1](https://github.com/ievy3/Peel-3DS/releases/tag/v0.1.1) installs as a standalone app on stock BananaOS 0.7.0. Existing PeeledOS builds, sources and documentation remain available here.
+> **Development ended on 12 December 2026.** PeeledOS v8.6 is the final firmware release. Future 3DS updates will ship through [Peel 3DS](https://github.com/ievy3/Peel). [Peel 3DS v0.1.1](https://github.com/ievy3/Peel/releases/tag/v0.1.1) installs as a standalone app on stock BananaOS 0.7.0. Existing PeeledOS builds, sources and documentation remain available here.
 >
-> **PeeledOS 개발을 종료했습니다.** 마지막 펌웨어는 v8.6입니다. 앞으로 3DS 기능은 [Peel 3DS 독립 앱](https://github.com/ievy3/Peel-3DS/blob/main/README.ko.md)에서 업데이트합니다.
+> **PeeledOS 개발을 종료했습니다.** 마지막 펌웨어는 v8.6입니다. 앞으로 3DS 기능은 [Peel 3DS 독립 앱](https://github.com/ievy3/Peel/blob/main/README.ko.md)에서 업데이트합니다.
 
 ## Last firmware release
 
